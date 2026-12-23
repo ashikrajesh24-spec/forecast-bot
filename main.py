@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import datetime
 import logging
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import dotenv
+import httpx
 
 from common.config import DEFAULT_FORECAST_CONFIG, DEFAULT_RESEARCH_CONFIG, BotConfig
 from common.models import CURRENT_RUN_CONFIG_VERSION, CaptureRecord, RunConfig
@@ -29,7 +31,7 @@ from forecasting.quant import (
     quant_strategy_result,
 )
 from llm.costs import LEDGER, current_question
-from llm.presets import build_default_gateway
+from llm.presets import build_default_gateway, openrouter_mix
 from metaculus import MetaculusAdapter, MetaculusClient
 from research.quant_assist import quant_modes
 
@@ -162,6 +164,15 @@ async def forecast_individual_question(
         forecast_payload = MetaculusAdapter.forecast_to_payload(forecast, question_type)
         await client.post_question_prediction(question_id, forecast_payload)
         summary += "Posted: Forecast was posted to Metaculus.\n"
+        # Prizes require a comment with the reasoning under every forecast.
+        for wait in (3, 10, None):
+            try:
+                await client.post_question_comment(post_id, comment)
+                break
+            except (RuntimeError, httpx.HTTPError):
+                if wait is None:
+                    raise
+                await asyncio.sleep(wait)
 
     _write_capture(config, question_id, result, question.community_prediction_raw)
 
@@ -380,8 +391,12 @@ if __name__ == "__main__":
         )
     live = not args.dry_run
     gateway, forecast_model, decompose_model, forecast_models = build_default_gateway(live)
+    # With an OpenRouter key every forecaster does its own research, so the shared research step is off.
+    agents = bool(os.environ.get("OPENROUTER_API_KEY"))
+    disable_research = args.disable_research or agents
     forecast_config = {
         **DEFAULT_FORECAST_CONFIG,
+        **({"mix": openrouter_mix(forecast_models)} if agents else {}),
         **_parse_config_entries(args.forecast_config_entries),
     }
     research_config = {
@@ -397,7 +412,7 @@ if __name__ == "__main__":
         limit=args.limit,
         tournament_id=args.tournament_id,
         reforecast=args.reforecast,
-        disable_research=args.disable_research,
+        disable_research=disable_research,
         strategy=args.strategy,
         forecast_config=forecast_config,
         research_config=research_config,
@@ -405,7 +420,7 @@ if __name__ == "__main__":
         code_version=_get_code_version(),
         run_cfg=RunConfig(
             schema_version=CURRENT_RUN_CONFIG_VERSION,
-            research_strategy=("no_research" if args.disable_research else "planned_research"),
+            research_strategy=("no_research" if disable_research else "planned_research"),
             research_provider="exa",
             forecast_strategy=args.strategy,
             forecast_config=forecast_config,

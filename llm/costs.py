@@ -53,8 +53,11 @@ class CostLedger:
         prompt_tokens: int,
         cached_tokens: int,
         completion_tokens: int,
+        cost_usd: float | None = None,
     ) -> None:
-        if model not in PRICES_PER_M:
+        if cost_usd is not None:
+            in_rate = cached_rate = out_rate = 0.0
+        elif model not in PRICES_PER_M:
             if model not in _warned_missing_prices:
                 logger.warning(
                     "Model %r not in PRICES_PER_M — cost will be $0. "
@@ -69,7 +72,7 @@ class CostLedger:
             (prompt_tokens - cached_tokens) * in_rate
             + cached_tokens * cached_rate
             + completion_tokens * out_rate
-        ) / 1e6
+        ) / 1e6 + (cost_usd or 0.0)
         tallies = [self._by_key[(purpose, model)]]
         qid = current_question.get()
         if qid is not None:

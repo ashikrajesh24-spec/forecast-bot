@@ -1,14 +1,17 @@
-# scuttlebot
+# Forecasting bot
 
-A forecasting bot for Metaculus's
-[Summer FutureEval 2026 bot tournament](https://www.metaculus.com/tournament/summer-futureeval-2026/).
+A bot for the [Metaculus FutureEval bot tournaments](https://www.metaculus.com/futureeval/). It is a changed copy of
+[scuttlebot](https://github.com/rubicante/futureeval-2026-summer) by Alex Price (MIT license); [`NOTICE`](NOTICE)
+lists the changes.
 
-A cron job runs `main.py` every 20 minutes to forecast open questions.
+GitHub Actions runs `main.py` every 20 minutes ([`forecast.yaml`](.github/workflows/forecast.yaml)). It needs two
+repository secrets: `METACULUS_TOKEN` and `OPENROUTER_API_KEY`.
 
-This repository is a release snapshot of the bot as it ran in that
-tournament; see [`NOTICE`](NOTICE) for provenance.
+With an OpenRouter key, one model researches each question itself (web search and page reading, 15 calls at most)
+and then forecasts; three models do so while the key holds $150 or more. The reasoning is posted as a private
+comment under the forecast. Without that key the bot works like the original, described below.
 
-## How it forecasts
+## How the original forecasts
 
 An LLM decomposes the question into search queries: one per resolution
 clause, a recency sweep, and a base-rate reference class. The queries go

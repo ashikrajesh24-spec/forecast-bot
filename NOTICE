@@ -17,3 +17,10 @@ History
 The private repository's commit history is intentionally not included; this
 release was squashed to a single commit. Development, operations notes, and
 internal planning documents have been removed for publication.
+
+Changes in this copy (December 2026)
+------------------------------------
+With an OpenRouter key each forecaster is an agent that searches and reads pages
+itself (one agent, three when the credit allows it) and the shared research step
+is off; the reasoning is posted as a private comment under each forecast; a
+GitHub Actions schedule.

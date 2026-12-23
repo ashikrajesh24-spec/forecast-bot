@@ -9,8 +9,16 @@ from __future__ import annotations
 import logging
 import os
 
+import httpx
+
 from llm.gateway import GatewayConfig, LLMGateway, ModelConfig
-from llm.providers import AnthropicProvider, GeminiProvider, OpenAIProvider
+from llm.providers import (
+    OPENROUTER_URL,
+    AnthropicProvider,
+    GeminiProvider,
+    OpenAIProvider,
+    OpenRouterProvider,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +34,53 @@ GEMINI_DRY_RUN_MODEL = "gemini-2.5-flash"
 GEMINI_LIVE_MODEL = "gemini-3.5-flash"
 
 
+# Fall 2026 leaderboard, points per question: Metaculus's own agent on gpt-6.1-sol 20.7 (116 questions),
+# on claude-opus-5.5 17.9 (138), on gemini-4-neon 18.8 (22); its one-shot prompts with ready-made news 5 to 7.
+ONE_AGENT = {"forecast": "openai/gpt-6.1-sol"}
+THREE_AGENTS = ONE_AGENT | {
+    "forecast:anthropic": "anthropic/claude-opus-5.6",
+    "forecast:gemini": "google/gemini-4-neon",
+}
+HELPER = "openai/gpt-6-luna"
+THREE_AGENTS_FROM_USD = 150.0  # the first donation is about $100 and has to last the season
+
+
+def openrouter_agents(key: str) -> dict[str, str]:
+    """One agent per question, three once the key holds enough credit for that."""
+    response = httpx.get(
+        f"{OPENROUTER_URL}/key", headers={"Authorization": f"Bearer {key}"}, timeout=30
+    )
+    response.raise_for_status()
+    left = response.json()["data"].get("limit_remaining")
+    print("OpenRouter credit left:", "no limit set" if left is None else f"${left:.2f}")  # logging starts later
+    return THREE_AGENTS if left is not None and left >= THREE_AGENTS_FROM_USD else ONE_AGENT
+
+
+def openrouter_mix(forecast_models: dict[str, str]) -> str:
+    """One sample from each agent, in the notation of ``--fc mix=``."""
+    return ",".join(f"{p.partition(':')[2] or 'openai'}:1" for p in forecast_models)
+
+
+def _openrouter_gateway(key: str, live: bool) -> tuple[LLMGateway, str, str, dict[str, str]]:
+    agents = openrouter_agents(key) if live else {"forecast": HELPER}
+    models = agents | {"extract": HELPER, "decompose": HELPER}
+    gateway = LLMGateway(
+        GatewayConfig(
+            providers={"openrouter": OpenRouterProvider(key, set(models.values()))},
+            models={p: ModelConfig(m, provider="openrouter") for p, m in models.items()},
+            max_concurrent=20,
+        )
+    )
+    return gateway, agents["forecast"], HELPER, agents
+
+
 def build_default_gateway(live: bool) -> tuple[LLMGateway, str, str, dict[str, str]]:
     """Build the standard gateway. Returns (gateway, forecast_model, decompose_model,
     forecast_models)."""
+    openrouter_key = os.environ.get("OPENROUTER_API_KEY")
+    if openrouter_key:
+        return _openrouter_gateway(openrouter_key, live)
+
     forecast_model = LIVE_MODEL if live else DRY_RUN_MODEL
     decompose_model = forecast_model
 
