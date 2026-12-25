@@ -158,7 +158,7 @@ async def forecast_individual_question(
     summary += f"Forecast: {format_forecast(forecast, question)}\n"
     if result.health:
         summary += f"{result.health.format_one_line()}\n"
-    logger.info(f"\nQuestion: {title}\nURL: {question.url}\n{comment}")
+    logger.debug(f"\nQuestion: {title}\nURL: {question.url}\n{comment}")
 
     if config.submit:
         forecast_payload = MetaculusAdapter.forecast_to_payload(forecast, question_type)
@@ -249,7 +249,8 @@ async def forecast_questions(
             )
             errors.append(result)
         else:
-            logger.info(result.summary)
+            logger.debug(result.summary)
+            logger.info("Post %s: %s", pid, "posted" if "Posted:" in result.summary else "not posted")
             if result.health:
                 healths.append(result.health)
 
@@ -299,6 +300,8 @@ async def main(config: BotConfig) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         handlers=[stream_handler, file_handler],
     )
+    # Forecasts are logged at DEBUG, so only the run file has them: GitHub shows a public repository's log to everyone.
+    logger.setLevel(logging.DEBUG)
     logging.getLogger("forecasting").setLevel(logging.DEBUG)
     logging.getLogger("research").setLevel(logging.DEBUG)
     logging.getLogger("metaculus").setLevel(logging.DEBUG)

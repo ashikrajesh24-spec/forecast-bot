@@ -243,6 +243,25 @@ class TestForecastQuestions:
         assert "API error" in error_lines
         assert "https://www.metaculus.com/questions/43326/" in error_lines
 
+    async def test_public_log_does_not_show_the_forecast(
+        self, mock_client, api_post_details_binary, orchestrator_config, patch_forecast_deps, caplog
+    ):
+        from main import forecast_questions
+
+        mock_client.get_post_details.return_value = api_post_details_binary
+        mock_client.forecast_already_made.return_value = False
+        caplog.set_level(logging.DEBUG)
+
+        with patch_forecast_deps() as gateway:
+            config = replace(orchestrator_config, gateway=gateway, submit=True)
+            await forecast_questions(mock_client, [(43332, 43327)], config)
+
+        public = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.INFO)
+        assert "Post 43327: posted" in public
+        assert "Forecast:" in caplog.text
+        assert "Forecast:" not in public
+        assert "Probability" not in public
+
     @staticmethod
     def _capture_log(logger_name: str, level: int):
         import io
