@@ -133,7 +133,7 @@ class TestPlannedResearch:
 
     @pytest.mark.asyncio
     async def test_planner_capping_truncates_excess_queries(self):
-        """>4 clause queries → truncated to DEFAULT_CLAUSE_CAP."""
+        """Too many clause queries → truncated to DEFAULT_CLAUSE_CAP."""
         question = _sample_question()
         plan = QueryPlan(
             clause_queries=[f"q{i}" for i in range(6)],
@@ -436,8 +436,8 @@ class TestHop2:
         assert ctx["_followup_queries"] is None
 
     @pytest.mark.asyncio
-    async def test_hops_2_followup_capped_at_3(self):
-        """Follow-up queries from gap check are capped at 3."""
+    async def test_hops_2_followups_are_capped(self):
+        """Follow-up queries from gap check are capped at FOLLOWUP_CAP."""
         question = _sample_question()
         plan = QueryPlan(
             clause_queries=["clause q"],
@@ -457,10 +457,10 @@ class TestHop2:
             config = SimpleNamespace(research_config={"hops": 2}, gateway=gw)
             ctx = await planned_research(question, config)
 
-        # Only 3 of the 5 follow-up queries were used.
-        assert ctx["_followup_queries"] == ["q1", "q2", "q3"]
-        # Search called: clause (1) + 3 follow-up = 4
-        assert exa_search.await_count == 4
+        # Only 2 of the 5 follow-up queries were used.
+        assert ctx["_followup_queries"] == ["q1", "q2"]
+        # Search called: clause (1) + 2 follow-up = 3
+        assert exa_search.await_count == 3
 
     def test_gap_input_empty_sections_show_no_results(self):
         """_build_gap_input shows [no results] for empty sections."""

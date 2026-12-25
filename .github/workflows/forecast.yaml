@@ -20,15 +20,17 @@ jobs:
     timeout-minutes: 55
     env:
       METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      EXA_API_KEY: ${{ secrets.EXA_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }} # optional: takes over from the two free keys
     steps:
-      - name: Are both keys there?
+      - name: Are the keys there?
         id: keys
         run: |
-          if [ -n "$METACULUS_TOKEN" ] && [ -n "$OPENROUTER_API_KEY" ]; then
+          if [ -n "$METACULUS_TOKEN" ] && { [ -n "$OPENROUTER_API_KEY" ] || { [ -n "$GEMINI_API_KEY" ] && [ -n "$EXA_API_KEY" ]; }; }; then
             echo "ready=yes" >> "$GITHUB_OUTPUT"
           else
-            echo "Not started: add METACULUS_TOKEN and OPENROUTER_API_KEY under Settings, Secrets and variables, Actions."
+            echo "Not started: add METACULUS_TOKEN, GEMINI_API_KEY and EXA_API_KEY under Settings, Secrets and variables, Actions."
           fi
       - uses: actions/checkout@v4
         if: steps.keys.outputs.ready == 'yes'

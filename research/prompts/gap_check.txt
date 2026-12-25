@@ -13,7 +13,7 @@ Results by section:
 
 {results_summary}
 
-Identify 0-3 specific follow-up search queries that would meaningfully fill evidence gaps. Each follow-up query should target a specific missing angle, data point, or perspective that the existing results do not cover.
+Identify 0-2 specific follow-up search queries that would meaningfully fill evidence gaps. Each follow-up query should target a specific missing angle, data point, or perspective that the existing results do not cover.
 
 An empty list ("no follow-ups needed") is a valid, expected answer when coverage is sufficient.
 

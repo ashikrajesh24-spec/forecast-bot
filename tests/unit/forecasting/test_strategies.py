@@ -390,6 +390,15 @@ class TestProducePlanDegradation:
                 plan,
             )
 
+    async def test_one_planned_sample_is_enough(self):
+        """With one agent per question the ensemble has a single sample."""
+        from forecasting.strategies import Ensemble
+
+        config = BotConfig(gateway=_DegradingGateway())
+        plan = [("forecast", 1, 1.0)]
+        samples = await Ensemble()._produce_plan("p", object(), config, self._async_prim(), plan)
+        assert [s.forecast for s in samples] == [0.5]
+
     async def test_warns_when_degraded(self, caplog):
         """Degraded ensemble → WARNING with correct breakdown."""
         import logging

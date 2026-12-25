@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-DEFAULT_CLAUSE_CAP = 4
+# A free Exa key holds $10 a month, 1,400 searches. Both contests ask about 230 questions a month,
+# so a question may use 6 on average: up to 5 here and 2 more in the follow-up round.
+DEFAULT_CLAUSE_CAP = 2
 DEFAULT_RECENCY_CAP = 2
-DEFAULT_BASE_RATE_CAP = 3
+DEFAULT_BASE_RATE_CAP = 1
+FOLLOWUP_CAP = 2
 
 
 class QueryPlan(BaseModel):

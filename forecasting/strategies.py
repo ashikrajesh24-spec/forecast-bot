@@ -391,7 +391,7 @@ class Ensemble(Strategy[T]):
                 lost_by_family,
             )
 
-        if survived_total < 2:
+        if survived_total < min(2, planned_total):
             raise RuntimeError("Fewer than 2 forecast samples survived")
         return cast("list[Sample[T]]", good)
 

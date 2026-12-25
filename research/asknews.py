@@ -2,55 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-import time
 
 from asknews_sdk import AsyncAskNewsSDK
 
+from common.token_bucket import TokenBucket
 from research.result import ResearchResult
 
 logger = logging.getLogger(__name__)
 
 
-class _TokenBucket:
-    """Async-safe token bucket rate limiter.
-
-    Models AskNews Pro plan: 0.5 tokens/s (1 req/2 s), burst of 2.
-    Shared across all searcher instances so parallel questions don't
-    exceed the plan limit.
-    """
-
-    def __init__(self, rate: float, burst: int) -> None:
-        self._rate = rate
-        self._burst = burst
-        self._tokens = float(burst)
-        self._last_refill = time.monotonic()
-        self._lock = asyncio.Lock()
-
-    async def acquire(self) -> None:
-        """Wait until a token is available, then consume it."""
-        async with self._lock:
-            now = time.monotonic()
-            self._tokens = min(
-                float(self._burst),
-                self._tokens + (now - self._last_refill) * self._rate,
-            )
-            self._last_refill = now
-            if self._tokens < 1:
-                deficit = 1 - self._tokens
-                self._tokens = 0.0
-                self._last_refill = now + deficit / self._rate
-            else:
-                deficit = 0.0
-                self._tokens -= 1.0
-        if deficit > 0:
-            await asyncio.sleep(deficit / self._rate)
-
-
 class AskNewsSearcher:
-    _bucket = _TokenBucket(rate=0.5, burst=2)
+    # AskNews Pro plan: 1 request per 2 seconds, burst of 2, shared by all parallel questions
+    _bucket = TokenBucket(rate=0.5, burst=2)
 
     def __init__(self, api_key: str) -> None:
         self.api_key = api_key

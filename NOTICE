@@ -22,5 +22,7 @@ Changes in this copy (December 2026)
 ------------------------------------
 With an OpenRouter key each forecaster is an agent that searches and reads pages
 itself (one agent, three when the credit allows it) and the shared research step
-is off; the reasoning is posted as a private comment under each forecast; a
-GitHub Actions schedule.
+is off; with only a free Gemini key four Gemini models forecast within the free
+limits, with fewer searches, more results per search and the pages named in the
+question; no forecast when every search fails; the reasoning is posted as a
+private comment under each forecast; a GitHub Actions schedule.

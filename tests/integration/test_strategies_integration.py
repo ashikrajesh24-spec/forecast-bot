@@ -112,13 +112,13 @@ class TestComposeResearch:
         result = await _compose(FakeSearcher(), "single query")
         assert "T" in result
 
-    async def test_search_failure_graceful(self, composer_config):
+    async def test_no_report_when_every_search_fails(self, composer_config):
         class BrokenSearcher:
             async def search(self, query: str) -> list[ResearchResult]:
                 raise RuntimeError("search error")
 
-        result = await _compose(BrokenSearcher(), ["q1"])
-        assert "Research failed" in result
+        with pytest.raises(RuntimeError, match="Every search failed"):
+            await _compose(BrokenSearcher(), ["q1"])
 
 
 # ── ExaSearcher ──────────────────────────────────────────────────────

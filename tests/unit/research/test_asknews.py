@@ -6,13 +6,14 @@ import asyncio
 import time
 from unittest.mock import AsyncMock, patch
 
-from research.asknews import AskNewsSearcher, _TokenBucket
+from common.token_bucket import TokenBucket
+from research.asknews import AskNewsSearcher
 
 
 class TestTokenBucket:
     def test_initial_burst_pass_through(self) -> None:
         """First *burst* acquires should complete with negligible delay."""
-        bucket = _TokenBucket(rate=0.5, burst=2)
+        bucket = TokenBucket(rate=0.5, burst=2)
 
         async def run() -> float:
             t0 = time.monotonic()
@@ -25,7 +26,7 @@ class TestTokenBucket:
 
     def test_third_acquire_waits(self) -> None:
         """Third acquire after burst exhaustion should wait ~2s."""
-        bucket = _TokenBucket(rate=0.5, burst=2)
+        bucket = TokenBucket(rate=0.5, burst=2)
 
         async def run() -> float:
             await bucket.acquire()  # uses burst
@@ -39,7 +40,7 @@ class TestTokenBucket:
 
     def test_refill_with_slower_rate(self) -> None:
         """Partial refill after a sleep reduces the acquire wait proportionally."""
-        bucket = _TokenBucket(rate=1.0, burst=1)  # 1 token/s
+        bucket = TokenBucket(rate=1.0, burst=1)  # 1 token/s
 
         async def run() -> float:
             await bucket.acquire()  # exhaust burst
@@ -53,7 +54,7 @@ class TestTokenBucket:
 
     def test_concurrent_callers_serialised(self) -> None:
         """Three concurrent callers — total time accumulates per caller."""
-        bucket = _TokenBucket(rate=1.0, burst=0)  # 1 token/s, no burst
+        bucket = TokenBucket(rate=1.0, burst=0)  # 1 token/s, no burst
 
         async def worker() -> None:
             await bucket.acquire()

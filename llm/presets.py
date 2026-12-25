@@ -15,6 +15,7 @@ from llm.gateway import GatewayConfig, LLMGateway, ModelConfig
 from llm.providers import (
     OPENROUTER_URL,
     AnthropicProvider,
+    FreeGeminiProvider,
     GeminiProvider,
     OpenAIProvider,
     OpenRouterProvider,
@@ -56,8 +57,8 @@ def openrouter_agents(key: str) -> dict[str, str]:
     return THREE_AGENTS if left is not None and left >= THREE_AGENTS_FROM_USD else ONE_AGENT
 
 
-def openrouter_mix(forecast_models: dict[str, str]) -> str:
-    """One sample from each agent, in the notation of ``--fc mix=``."""
+def one_of_each(forecast_models: dict[str, str]) -> str:
+    """One sample from each forecaster, in the notation of ``--fc mix=``."""
     return ",".join(f"{p.partition(':')[2] or 'openai'}:1" for p in forecast_models)
 
 
@@ -74,12 +75,40 @@ def _openrouter_gateway(key: str, live: bool) -> tuple[LLMGateway, str, str, dic
     return gateway, agents["forecast"], HELPER, agents
 
 
+# A free Google AI Studio key, limits read on 2026-12-25: 5 calls a minute and 20 a day for each forecaster,
+# 15 and 500 for each helper. So 20 questions a day get all four forecasters, later ones the first helper.
+FREE_FORECASTERS = {
+    "forecast": "gemini-helium",
+    "forecast:hydrogen": "gemini-4-hydrogen",
+    "forecast:flash38": "gemini-3.8-flash",
+    "forecast:flash36": "gemini-3.6-flash",
+}
+FREE_HELPERS = {"decompose": "gemini-3.5-flash-lite", "extract": "gemini-3.1-flash-lite"}
+
+
+def _free_gateway(key: str) -> tuple[LLMGateway, str, str, dict[str, str]]:
+    models = FREE_FORECASTERS | FREE_HELPERS
+    per_minute = {m: 15 if p in FREE_HELPERS else 5 for p, m in models.items()}
+    helper = FREE_HELPERS["decompose"]
+    gateway = LLMGateway(
+        GatewayConfig(
+            providers={"gemini": FreeGeminiProvider(key, per_minute, spare=helper)},
+            models={p: ModelConfig(m, provider="gemini") for p, m in models.items()},
+            max_concurrent=100,  # each model waits for its own turn, one must not hold up another
+        )
+    )
+    return gateway, FREE_FORECASTERS["forecast"], helper, FREE_FORECASTERS
+
+
 def build_default_gateway(live: bool) -> tuple[LLMGateway, str, str, dict[str, str]]:
     """Build the standard gateway. Returns (gateway, forecast_model, decompose_model,
     forecast_models)."""
     openrouter_key = os.environ.get("OPENROUTER_API_KEY")
     if openrouter_key:
         return _openrouter_gateway(openrouter_key, live)
+    gemini_key = os.environ.get("GEMINI_API_KEY")
+    if gemini_key and not os.environ.get("OPENAI_API_KEY"):
+        return _free_gateway(gemini_key)
 
     forecast_model = LIVE_MODEL if live else DRY_RUN_MODEL
     decompose_model = forecast_model
@@ -107,7 +136,6 @@ def build_default_gateway(live: bool) -> tuple[LLMGateway, str, str, dict[str, s
     else:
         logger.info("ANTHROPIC_API_KEY not set — Anthropic provider skipped")
 
-    gemini_key = os.environ.get("GEMINI_API_KEY")
     if gemini_key:
         try:
             providers["gemini"] = GeminiProvider(api_key=gemini_key)

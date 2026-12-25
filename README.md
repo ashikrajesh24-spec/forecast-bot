@@ -4,12 +4,18 @@ A bot for the [Metaculus FutureEval bot tournaments](https://www.metaculus.com/f
 [scuttlebot](https://github.com/rubicante/futureeval-2026-summer) by Alex Price (MIT license); [`NOTICE`](NOTICE)
 lists the changes.
 
-GitHub Actions runs `main.py` every 20 minutes ([`forecast.yaml`](.github/workflows/forecast.yaml)). It needs two
-repository secrets: `METACULUS_TOKEN` and `OPENROUTER_API_KEY`.
+GitHub Actions runs `main.py` every 20 minutes ([`forecast.yaml`](.github/workflows/forecast.yaml)). It needs the
+repository secret `METACULUS_TOKEN` and one of these two setups. Both post the reasoning as a private comment under
+the forecast.
 
-With an OpenRouter key, one model researches each question itself (web search and page reading, 15 calls at most)
-and then forecasts; three models do so while the key holds $150 or more. The reasoning is posted as a private
-comment under the forecast. Without that key the bot works like the original, described below.
+**Free:** the secrets `GEMINI_API_KEY` (Google AI Studio, free tier) and `EXA_API_KEY` ($10 of searches a month).
+The bot works like the original below, with four Gemini models as forecasters and a small one as helper. It reads
+the pages a question links to, uses at most 7 searches per question and keeps to Google's free limits: about 20
+questions a day get all four forecasters, later ones the small model.
+
+**With credit:** the secret `OPENROUTER_API_KEY` takes over from the two free keys. One model researches each
+question itself (web search and page reading, 15 calls at most) and then forecasts; three models do so while the
+key holds $150 or more.
 
 ## How the original forecasts
 

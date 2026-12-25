@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import os
 
@@ -32,15 +33,16 @@ Background: {body}
 
 
 class ExaSearcher:
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, days: int | None = None) -> None:
         self.api_key = api_key
+        self.days = days  # only pages published in the last *days* days
 
     @classmethod
-    def from_env(cls) -> ExaSearcher:
+    def from_env(cls, days: int | None = None) -> ExaSearcher:
         key = os.getenv("EXA_API_KEY")
         if not key:
             raise RuntimeError("EXA_API_KEY not set")
-        return cls(key)
+        return cls(key, days)
 
     @staticmethod
     def build_query_prompt(question: ForecastQuestion) -> str:
@@ -50,14 +52,14 @@ class ExaSearcher:
     async def search(self, query: str) -> list[ResearchResult]:
         logger.debug("Exa search: %s", query[:120])
         exa = AsyncExa(api_key=self.api_key)
+        since = dt.date.today() - dt.timedelta(days=self.days) if self.days else None
         response = await exa.search(
             query,
-            type="neural",
-            num_results=5,
+            type="auto",
+            num_results=10,  # the price of a search includes ten results with their highlights
+            start_published_date=since.isoformat() if since else None,
             contents=ContentsOptions(
-                highlights=HighlightsContentsOptions(
-                    query=query, num_sentences=3, highlights_per_url=3
-                ),
+                highlights=HighlightsContentsOptions(query=query, max_characters=1500),
             ),
         )
         results: list[ResearchResult] = []
@@ -82,3 +84,14 @@ class ExaSearcher:
         result_list = sorted(results, key=lambda r: r.score or 0, reverse=True)
         logger.debug("Exa: %d results for query: %s", len(result_list), query[:120])
         return result_list
+
+    async def read(self, urls: list[str]) -> list[ResearchResult]:
+        """The text of these pages, fetched again when Exa's copy is older than an hour."""
+        response = await AsyncExa(api_key=self.api_key).get_contents(
+            urls, text={"max_characters": 10000}, max_age_hours=1
+        )
+        return [
+            ResearchResult(title=page.title or "", url=page.url, text=page.text)
+            for page in response.results
+            if page.text
+        ]

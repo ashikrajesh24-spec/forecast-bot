@@ -13,7 +13,7 @@ from common.config import BotConfig
 from forecasting.strategies import _parse_mix
 from llm.costs import CostLedger
 from llm.gateway import LLMRequest
-from llm.presets import HELPER, ONE_AGENT, THREE_AGENTS, build_default_gateway, openrouter_agents, openrouter_mix
+from llm.presets import HELPER, ONE_AGENT, THREE_AGENTS, build_default_gateway, one_of_each, openrouter_agents
 from llm.providers import AGENT_TOOLS, OpenRouterProvider
 
 
@@ -39,7 +39,7 @@ def test_the_mix_names_exactly_the_agents_of_the_gateway():
     for left, mix in ((100, "openai:1"), (200, "openai:1,anthropic:1,gemini:1")):
         with key_answer(left), mock.patch.dict("os.environ", {"OPENROUTER_API_KEY": "k"}, clear=True):
             gateway, _, _, agents = build_default_gateway(live=True)
-        assert openrouter_mix(agents) == mix
+        assert one_of_each(agents) == mix
         assert [gateway.model_for(purpose) for purpose, _, _ in _parse_mix(mix)] == list(agents.values())
         assert gateway.model_for("extract") == gateway.model_for("decompose") == HELPER
 

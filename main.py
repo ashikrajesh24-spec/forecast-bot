@@ -31,7 +31,7 @@ from forecasting.quant import (
     quant_strategy_result,
 )
 from llm.costs import LEDGER, current_question
-from llm.presets import build_default_gateway, openrouter_mix
+from llm.presets import build_default_gateway, one_of_each
 from metaculus import MetaculusAdapter, MetaculusClient
 from research.quant_assist import quant_modes
 
@@ -396,7 +396,8 @@ if __name__ == "__main__":
     disable_research = args.disable_research or agents
     forecast_config = {
         **DEFAULT_FORECAST_CONFIG,
-        **({"mix": openrouter_mix(forecast_models)} if agents else {}),
+        # the default mix needs the three paid keys of the original
+        **({"mix": one_of_each(forecast_models)} if agents or not os.environ.get("OPENAI_API_KEY") else {}),
         **_parse_config_entries(args.forecast_config_entries),
     }
     research_config = {

@@ -330,12 +330,11 @@ class TestBuildResearchContext:
             gateway=FakeLLMGateway(complete_fn=fake_decompose),
         )
 
-        with mock.patch.dict("os.environ", {"EXA_API_KEY": "test-key"}):
-            ctx = await _fallback_research(binary_question_from_api, llm_config)
-
-        assert "summary_report" in ctx
-        report = ctx["summary_report"]
-        assert "Research failed" in report or "Proceeding without" in report
+        with (
+            mock.patch.dict("os.environ", {"EXA_API_KEY": "test-key"}),
+            pytest.raises(RuntimeError, match="Every search failed"),
+        ):
+            await _fallback_research(binary_question_from_api, llm_config)
 
     async def test_forecast_binary_with_full_research_pipeline(
         self, binary_question_from_api, llm_config, mock_exa_search, patch_forecast_deps

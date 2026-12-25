@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -24,6 +25,7 @@ from research.query_plan import (
     DEFAULT_BASE_RATE_CAP,
     DEFAULT_CLAUSE_CAP,
     DEFAULT_RECENCY_CAP,
+    FOLLOWUP_CAP,
     FollowupQueries,
     QueryPlan,
 )
@@ -34,13 +36,18 @@ logger = logging.getLogger(__name__)
 
 ResearchStrategy = Callable[[ForecastQuestion, BotConfig], Awaitable[dict[str, Any]]]
 
-# Cap on the research report fed into forecast prompts.
-MAX_REPORT_TOKENS = 4000
+# Cap on the research report fed into forecast prompts. Free Gemini calls are limited in number, not in length.
+MAX_REPORT_TOKENS = 24000
 
 # Per-query result caps for the planned pipeline.
-_CLAUSE_CAP = 3  # broad coverage, shallow — one good answer per criterion
-_RECENCY_CAP = 5  # deep but narrow — news, dates matter
-_BASE_RATE_CAP = 3  # one good reference class — token-dense, least perishable
+_CLAUSE_CAP = 6  # broad coverage, shallow — one good answer per criterion
+_RECENCY_CAP = 8  # deep but narrow — news, dates matter
+_BASE_RATE_CAP = 4  # one good reference class — token-dense, least perishable
+
+
+# Addresses in the question's text, with balanced brackets as in Wikipedia links.
+_LINK = re.compile(r"https?://(?:[^\s<>\"'()\[\]]|\([^\s()]*\))+")
+_MAX_PAGES = 3
 
 
 # ── research strategy entry points ───────────────────────────────────
@@ -112,38 +119,29 @@ async def planned_research(question: ForecastQuestion, config: BotConfig) -> dic
         return ctx
 
     # Build searchers with routing
-    searchers: dict[str, Searcher] = {"exa": ExaSearcher.from_env()}
-
+    exa = ExaSearcher.from_env()
+    recency_searcher: Searcher = ExaSearcher.from_env(days=30)
     if rc.get("news") == "asknews":
         try:
-            searchers["asknews"] = AskNewsSearcher.from_env()
+            recency_searcher = AskNewsSearcher.from_env()
         except (RuntimeError, ImportError):
-            logger.warning("AskNews unavailable — recency queries fall back to Exa")
-            searchers["asknews"] = searchers["exa"]
+            logger.info("AskNews unavailable — recency queries go to Exa")
 
     # Build (query, searcher) pairs with routing
     pairs: list[tuple[str, Searcher]] = []
     for q in clause_queries:
-        pairs.append((q, searchers["exa"]))
+        pairs.append((q, exa))
     for q in recency_queries:
-        recency_searcher = searchers.get("asknews") or searchers["exa"]
         pairs.append((q, recency_searcher))
     for q in base_rate_queries:
-        pairs.append((q, searchers["exa"]))
-
-    async def _search_safe(query: str, searcher: Searcher) -> list[ResearchResult]:
-        try:
-            return await searcher.search(query)
-        except Exception:
-            logger.warning("Search failed for query: %s", query[:80], exc_info=True)
-            return []
+        pairs.append((q, exa))
 
     start = time.perf_counter()
-    batches = await asyncio.gather(*[_search_safe(q, s) for q, s in pairs])
+    pages, batches = await asyncio.gather(_read_named_pages(question, exa), _search_all(pairs))
 
     # Per-query caps + deduplication + group by section
-    seen_urls: set[str] = set()
-    clause_results: list[ResearchResult] = []
+    seen_urls: set[str] = {page.url for page in pages}
+    clause_results: list[ResearchResult] = list(pages)
     recency_results: list[ResearchResult] = []
     base_rate_results: list[ResearchResult] = []
 
@@ -182,9 +180,9 @@ async def planned_research(question: ForecastQuestion, config: BotConfig) -> dic
             followup = None
 
         if followup and followup.followup_queries:
-            followup_queries = followup.followup_queries[:3]
+            followup_queries = followup.followup_queries[:FOLLOWUP_CAP]
             logger.info("Hop 2: %d follow-up queries", len(followup_queries))
-            hop2_results = await _run_hop(followup_queries, searchers["exa"])
+            hop2_results = await _run_hop(followup_queries, exa)
             for r in hop2_results:
                 if r.url not in seen_urls:
                     seen_urls.add(r.url)
@@ -212,6 +210,36 @@ async def planned_research(question: ForecastQuestion, config: BotConfig) -> dic
     return ctx
 
 
+async def _read_named_pages(question: ForecastQuestion, exa: ExaSearcher) -> list[ResearchResult]:
+    """The pages the question itself links to: the one that decides it is often among them."""
+    links = dict.fromkeys(link.rstrip(".,;:") for link in _LINK.findall(question.body))
+    urls = [link for link in links if "metaculus.com" not in link][:_MAX_PAGES]
+    if not urls:
+        return []
+    try:
+        return await exa.read(urls)
+    except Exception:
+        logger.warning("Could not read %s", urls, exc_info=True)
+        return []
+
+
+async def _search(query: str, searcher: Searcher) -> list[ResearchResult] | None:
+    """None when the search failed, which is not the same as finding nothing."""
+    try:
+        return await searcher.search(query)
+    except Exception:
+        logger.warning("Search failed for query: %s", query[:80], exc_info=True)
+        return None
+
+
+async def _search_all(pairs: list[tuple[str, Searcher]]) -> list[list[ResearchResult]]:
+    """Run all searches at once. Some may fail, but a forecast without any search is refused."""
+    batches = await asyncio.gather(*[_search(q, s) for q, s in pairs])
+    if all(batch is None for batch in batches):
+        raise RuntimeError("Every search failed (is the search credit used up?), so no forecast")
+    return [batch or [] for batch in batches]
+
+
 def _build_gap_input(
     question: ForecastQuestion,
     plan: QueryPlan,
@@ -219,7 +247,7 @@ def _build_gap_input(
     recency_results: list[ResearchResult],
     base_rate_results: list[ResearchResult],
 ) -> str:
-    """Build the hop-2 gap-check prompt, capped at ~2000 tokens."""
+    """Build the hop-2 gap-check prompt, capped at ~8000 tokens."""
     enc = tiktoken.get_encoding("cl100k_base")
 
     def fmt_section(name: str, results: list[ResearchResult], queries: list[str]) -> str:
@@ -254,24 +282,24 @@ def _build_gap_input(
 
     full = template.format(**ctx)
     tokens = enc.encode(full)
-    if len(tokens) > 2000:
-        full = enc.decode(tokens[:2000])
+    if len(tokens) > 8000:
+        full = enc.decode(tokens[:8000])
     return full
 
 
 async def _run_hop(
     queries: list[str],
     searcher: Searcher,
-    cap: int = 3,
+    cap: int = 5,
 ) -> list[ResearchResult]:
     """Run a batch of queries on one searcher, deduplicate by URL."""
     if not queries:
         return []
-    batches = await asyncio.gather(*[searcher.search(q) for q in queries])
+    batches = await asyncio.gather(*[_search(q, searcher) for q in queries])
     seen: set[str] = set()
     results: list[ResearchResult] = []
     for batch in batches:
-        for r in batch[:cap]:
+        for r in (batch or [])[:cap]:
             if r.url not in seen:
                 seen.add(r.url)
                 results.append(r)
@@ -350,44 +378,40 @@ async def _compose(
     for i, q in enumerate(query_list):
         logger.info("  [%d] %s", i + 1, q)
 
-    try:
-        all_results: list[ResearchResult] = []
-        seen_urls: set[str] = set()
+    all_results: list[ResearchResult] = []
+    seen_urls: set[str] = set()
 
-        start = time.perf_counter()
-        batches = await asyncio.gather(*[researcher.search(q) for q in query_list])
-        for i, (q, batch) in enumerate(zip(query_list, batches, strict=True)):
-            logger.debug("  [%d] %d results — %s", i + 1, len(batch), q[:100])
-        for batch in batches:
-            for r in batch:
-                if r.url not in seen_urls:
-                    seen_urls.add(r.url)
-                    all_results.append(r)
+    start = time.perf_counter()
+    batches = await _search_all([(q, researcher) for q in query_list])
+    for i, (q, batch) in enumerate(zip(query_list, batches, strict=True)):
+        logger.debug("  [%d] %d results — %s", i + 1, len(batch), q[:100])
+    for batch in batches:
+        for r in batch:
+            if r.url not in seen_urls:
+                seen_urls.add(r.url)
+                all_results.append(r)
 
-        # Best score first; recency breaks ties so the token cap keeps fresh sources.
-        all_results.sort(key=lambda r: (r.score or 0, r.published_date or ""), reverse=True)
+    # Best score first; recency breaks ties so the token cap keeps fresh sources.
+    all_results.sort(key=lambda r: (r.score or 0, r.published_date or ""), reverse=True)
 
-        if not all_results:
-            return "No relevant information found."
+    if not all_results:
+        return "No relevant information found."
 
-        enc = tiktoken.get_encoding("cl100k_base")
-        parts: list[str] = []
-        ntokens = 0
-        for i, r in enumerate(all_results):
-            part = _format_one(i, r)
-            part_tokens = len(enc.encode(part))
-            if parts and ntokens + part_tokens > MAX_REPORT_TOKENS:
-                break
-            parts.append(part)
-            ntokens += part_tokens
-        context = "\n".join(parts)
-        elapsed = time.perf_counter() - start
+    enc = tiktoken.get_encoding("cl100k_base")
+    parts: list[str] = []
+    ntokens = 0
+    for i, r in enumerate(all_results):
+        part = _format_one(i, r)
+        part_tokens = len(enc.encode(part))
+        if parts and ntokens + part_tokens > MAX_REPORT_TOKENS:
+            break
+        parts.append(part)
+        ntokens += part_tokens
+    context = "\n".join(parts)
+    elapsed = time.perf_counter() - start
 
-        logger.info(
-            f"{len(query_list)} requests, {len(parts)}/{len(all_results)} results kept, "
-            f"{elapsed:.1f}s, {ntokens} tokens"
-        )
-        return context
-    except Exception as e:
-        logger.warning("compose_research failed", exc_info=True)
-        return f"Research failed with error: {e}. Proceeding without search results."
+    logger.info(
+        f"{len(query_list)} requests, {len(parts)}/{len(all_results)} results kept, "
+        f"{elapsed:.1f}s, {ntokens} tokens"
+    )
+    return context

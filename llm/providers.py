@@ -7,8 +7,11 @@ The gateway never sees wire format.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import re
+from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn, Protocol, runtime_checkable
 
 import instructor
@@ -19,7 +22,9 @@ from openai import (
     InternalServerError,
     RateLimitError,
 )
+from pydantic import TypeAdapter
 
+from common.token_bucket import TokenBucket
 from llm.costs import LEDGER
 from llm.gateway import LLMRequest, TransientLLMError
 
@@ -506,7 +511,6 @@ class GeminiProvider:
             self._client = google_genai.Client(vertexai=True, project=project, location=location)
         else:
             self._client = google_genai.Client(api_key=api_key)
-        self._instructor = instructor.from_genai(self._client)
         self._caches: dict[tuple[str, str | None, str], str] = {}
 
     async def prepare_cache(self, model: str, request: LLMRequest, count: int = 1) -> None:
@@ -588,19 +592,21 @@ class GeminiProvider:
         return text
 
     async def extract(self, model: str, request: LLMRequest, output_type: Any) -> Any:
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "response_model": output_type,
-            "messages": [{"role": "user", "content": request.prompt}],
-        }
-        if request.max_tokens is not None:
-            kwargs["max_tokens"] = request.max_tokens
+        from google.genai import types as genai_types  # noqa: I001, PLC0415
 
+        config = genai_types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=output_type,
+            max_output_tokens=request.max_tokens,
+        )
         try:
-            result = await self._instructor.chat.completions.create(**kwargs)
+            response = await self._client.aio.models.generate_content(
+                model=model, contents=request.prompt, config=config
+            )
         except self._transient_error_type as e:
             self._re_raise_transient(e)
-        return result
+        self._log_usage(response, model, request.purpose)
+        return TypeAdapter(output_type).validate_json(response.text or "")
 
     @staticmethod
     def _log_usage(response: Any, model: str, purpose: str) -> None:
@@ -637,3 +643,37 @@ class GeminiProvider:
         from google.genai.errors import ClientError, ServerError  # noqa: I001, PLC0415
 
         return (ServerError, ClientError, AsyncTimeoutError)
+
+
+class FreeGeminiProvider(GeminiProvider):
+    """Gemini on a free key: every model waits for its turn, and *spare* answers for a model that can't."""
+
+    def __init__(self, api_key: str, per_minute: dict[str, int], spare: str) -> None:
+        super().__init__(api_key)
+        # the limits are per minute; 65 seconds leave a margin, because a refused call costs a whole minute
+        self._turns = {model: TokenBucket(rate=n / 65, burst=1) for model, n in per_minute.items()}
+        self._spare = spare
+
+    async def _in_turn(
+        self, model: str, call: Callable[[str], Awaitable[Any]], again: bool = True
+    ) -> Any:
+        await self._turns[model].acquire()
+        try:
+            return await call(model)
+        except TransientLLMError as e:
+            logger.warning("%s: %.300s", model, e)
+            used_up_today = re.search("per.?day", str(e), re.IGNORECASE)
+            if again and not used_up_today:
+                await asyncio.sleep(60)  # busy, or over a limit per minute
+                return await self._in_turn(model, call, again=False)
+            if model == self._spare:
+                raise
+            return await self._in_turn(self._spare, call)
+
+    async def complete(self, model: str, request: LLMRequest) -> str:
+        ask = super().complete
+        return await self._in_turn(model, lambda m: ask(m, request))
+
+    async def extract(self, model: str, request: LLMRequest, output_type: Any) -> Any:
+        ask = super().extract
+        return await self._in_turn(model, lambda m: ask(m, request, output_type))

@@ -73,10 +73,10 @@ class TestFollowupQueries:
 
 class TestDefaultCaps:
     def test_default_clause_cap(self) -> None:
-        assert DEFAULT_CLAUSE_CAP == 4
+        assert DEFAULT_CLAUSE_CAP == 2
 
     def test_default_recency_cap(self) -> None:
         assert DEFAULT_RECENCY_CAP == 2
 
     def test_default_base_rate_cap(self) -> None:
-        assert DEFAULT_BASE_RATE_CAP == 3
+        assert DEFAULT_BASE_RATE_CAP == 1

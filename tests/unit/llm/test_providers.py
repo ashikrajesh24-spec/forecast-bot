@@ -330,10 +330,7 @@ class TestAnthropicProviderExtract:
 class TestGeminiProviderComplete:
     @pytest.fixture
     def mock_gemini(self):
-        with (
-            mock.patch("google.genai.Client") as mock_cls,
-            mock.patch("llm.providers.instructor.from_genai"),
-        ):
+        with mock.patch("google.genai.Client") as mock_cls:
             instance = mock_cls.return_value
             instance.aio.models.generate_content = mock.AsyncMock()
             yield instance
@@ -433,10 +430,7 @@ class TestGeminiProviderComplete:
             await provider.complete("gemini-2.5-flash", req)
 
     async def test_vertexai_mode(self):
-        with (
-            mock.patch("google.genai.Client") as mock_cls,
-            mock.patch("llm.providers.instructor.from_genai"),
-        ):
+        with mock.patch("google.genai.Client") as mock_cls:
             GeminiProvider(vertexai=True, project="p", location="l")
             call_kwargs = mock_cls.call_args[1]
             assert call_kwargs["vertexai"] is True
@@ -454,38 +448,32 @@ class TestGeminiProviderComplete:
 
 class TestGeminiProviderExtract:
     @pytest.fixture
-    def mock_instructor(self):
-        with (
-            mock.patch("google.genai.Client"),
-            mock.patch("llm.providers.instructor.from_genai") as mock_from,
-        ):
-            instance = mock_from.return_value
-            instance.chat.completions.create = mock.AsyncMock()
-            yield instance
+    def generate(self):
+        with mock.patch("google.genai.Client") as mock_cls:
+            generate = mock_cls.return_value.aio.models.generate_content = mock.AsyncMock()
+            yield generate
 
     @pytest.fixture
-    def provider(self):
+    def provider(self, generate):
         return GeminiProvider(api_key="test-key")
 
-    async def test_returns_parsed_model(self, mock_instructor, provider):
-        mock_instructor.chat.completions.create.return_value = {"key": "value"}
+    async def test_returns_parsed_model(self, generate, provider):
+        generate.return_value = mock.Mock(text='{"key": "value"}', usage_metadata=None)
         req = LLMRequest(prompt="parse me", purpose="extract")
-        result = await provider.extract("gemini-2.5-flash", req, dict)
-        assert result == {"key": "value"}
+        assert await provider.extract("gemini-2.5-flash", req, dict) == {"key": "value"}
 
-    async def test_passes_max_tokens(self, mock_instructor, provider):
-        mock_instructor.chat.completions.create.return_value = "ok"
+    async def test_passes_max_tokens(self, generate, provider):
+        generate.return_value = mock.Mock(text='"ok"', usage_metadata=None)
         req = LLMRequest(prompt="test", purpose="extract", max_tokens=100)
         await provider.extract("gemini-2.5-flash", req, str)
-        call_kwargs = mock_instructor.chat.completions.create.call_args[1]
-        assert call_kwargs["max_tokens"] == 100
+        assert generate.call_args[1]["config"].max_output_tokens == 100
 
-    async def test_extract_wraps_transient_error(self, mock_instructor, provider):
+    async def test_extract_wraps_transient_error(self, generate, provider):
         from google.genai.errors import ServerError
 
         from llm.gateway import TransientLLMError
 
-        mock_instructor.chat.completions.create.side_effect = ServerError(500, {})
+        generate.side_effect = ServerError(500, {})
         req = LLMRequest(prompt="test", purpose="extract")
         with pytest.raises(TransientLLMError):
             await provider.extract("gemini-2.5-flash", req, str)
@@ -648,10 +636,7 @@ class TestAnthropicProviderCache:
 class TestGeminiProviderCache:
     @pytest.fixture
     def mock_gemini(self):
-        with (
-            mock.patch("google.genai.Client") as mock_cls,
-            mock.patch("llm.providers.instructor.from_genai"),
-        ):
+        with mock.patch("google.genai.Client") as mock_cls:
             instance = mock_cls.return_value
             instance.aio.models.generate_content = mock.AsyncMock()
             instance.caches = mock.MagicMock()
