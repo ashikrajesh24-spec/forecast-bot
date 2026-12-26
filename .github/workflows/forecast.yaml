@@ -3,13 +3,9 @@ name: Forecast
 on:
   workflow_dispatch:
   schedule:
-    # Questions stay open for 3 hours and GitHub skips many scheduled runs, so ask for 9 runs per window.
-    # shortcut: some windows can still be missed, add an outside trigger (cron-job.org, Cloudflare Worker) if over 5% are.
+    # Questions stay open for 3 hours, but GitHub skipped 32 of 33 scheduled runs on 26 December 2026.
+    # So the job "next" starts runs too. The schedule restarts that chain, and only its runs mail the owner on a failure.
     - cron: "7,27,47 * * * *"
-
-concurrency:
-  group: forecast
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -18,6 +14,7 @@ jobs:
   forecast:
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    concurrency: forecast
     env:
       METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -46,4 +43,30 @@ jobs:
           for contest in spring-futureeval-2027 minibench; do
             uv run --no-sync python main.py --submit --tournament-id "$contest" || failed=1
           done
-          exit $failed # a failed run turns red and GitHub emails the owner
+          exit $failed # a failed run turns red
+
+  next:
+    needs: forecast
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: wait # its timer of 30 minutes uses no machine
+      deployment: false
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Start the next run
+        run: |
+          latest=$(gh run list --workflow forecast.yaml --limit 1 --json databaseId,createdAt --jq '.[0] | "\(.databaseId) \(.createdAt | fromdateiso8601)"')
+          read -r id created <<< "$latest"
+          [ "$id" = "$GITHUB_RUN_ID" ] || { echo "A newer run goes on."; exit 0; }
+          [ $(($(date +%s) - created)) -ge 1200 ] || { echo "The environment 'wait' needs a wait timer of 30 minutes."; exit 1; }
+          for pause in 0 60 120; do
+            sleep $pause
+            gh workflow run forecast.yaml --ref "$GITHUB_REF_NAME" && exit 0
+          done
+          exit 1

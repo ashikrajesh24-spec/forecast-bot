@@ -4,9 +4,12 @@ A bot for the [Metaculus FutureEval bot tournaments](https://www.metaculus.com/f
 [scuttlebot](https://github.com/rubicante/futureeval-2026-summer) by Alex Price (MIT license); [`NOTICE`](NOTICE)
 lists the changes.
 
-GitHub Actions runs `main.py` every 20 minutes ([`forecast.yaml`](.github/workflows/forecast.yaml)). It needs the
-repository secret `METACULUS_TOKEN` and one of these two setups. Both post the reasoning as a private comment under
-the forecast.
+GitHub Actions runs `main.py` about every 30 minutes ([`forecast.yaml`](.github/workflows/forecast.yaml)). GitHub skips
+most scheduled runs, so each run starts the next one. That needs an environment called `wait` with a wait timer of 30
+minutes (Settings, Environments).
+
+The bot needs the repository secret `METACULUS_TOKEN` and one of these two setups. Both post the reasoning as a private
+comment under the forecast.
 
 **Free:** the secrets `GEMINI_API_KEY` (Google AI Studio, free tier) and `EXA_API_KEY` ($10 of searches a month).
 The bot works like the original below, with four Gemini models as forecasters and a small one as helper. It reads
