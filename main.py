@@ -210,7 +210,8 @@ def _write_capture(
 
 
 # One hung search or LLM call must not eat the 1.5–3h tournament window.
-QUESTION_TIMEOUT_SECONDS = 900
+# Two contests with 20 minutes each stay below the 55 minutes of the GitHub job.
+QUESTION_TIMEOUT_SECONDS = 1200
 
 
 async def forecast_questions(

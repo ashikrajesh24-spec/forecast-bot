@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+# One slow model must not cost the answers of the others: the whole question has 1200 seconds (main.py).
+# On its first day a Gemini model took 4 minutes just to say that it was busy.
+SAMPLE_TIMEOUT_SECONDS = 600
+
 
 @dataclass(frozen=True)
 class Sample(Generic[T]):
@@ -334,14 +338,15 @@ class Ensemble(Strategy[T]):
 
         async def single_run(purpose: str, weight: float) -> Sample[T] | BaseException:
             try:
-                rationale = await config.gateway.complete(
-                    LLMRequest(prompt=prompt, purpose=purpose)
-                )
-                forecast = await prim.parse(rationale, deps)
+                async with asyncio.timeout(SAMPLE_TIMEOUT_SECONDS):
+                    rationale = await config.gateway.complete(
+                        LLMRequest(prompt=prompt, purpose=purpose)
+                    )
+                    forecast = await prim.parse(rationale, deps)
                 model = config.gateway.model_for(purpose)
                 return Sample(forecast=forecast, rationale=rationale, model=model, weight=weight)
             except Exception as e:
-                logger.warning("Forecast sample failed: %s", e, exc_info=False)
+                logger.warning("Forecast sample failed (%s): %r", purpose, e, exc_info=False)
                 return e
 
         results = await asyncio.gather(

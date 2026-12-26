@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from common.config import BotConfig
@@ -398,6 +400,20 @@ class TestProducePlanDegradation:
         plan = [("forecast", 1, 1.0)]
         samples = await Ensemble()._produce_plan("p", object(), config, self._async_prim(), plan)
         assert [s.forecast for s in samples] == [0.5]
+
+    async def test_a_slow_model_does_not_hold_up_the_others(self, monkeypatch, caplog):
+        class SlowGateway(_DegradingGateway):
+            async def complete(self, request):
+                if request.purpose == "forecast:slow":
+                    await asyncio.sleep(60)
+                return await super().complete(request)
+
+        monkeypatch.setattr("forecasting.strategies.SAMPLE_TIMEOUT_SECONDS", 0.05)
+        config = BotConfig(gateway=SlowGateway())
+        plan = [("forecast:a", 1, 1.0), ("forecast:slow", 1, 1.0), ("forecast:b", 1, 1.0)]
+        samples = await Ensemble()._produce_plan("p", object(), config, self._async_prim(), plan)
+        assert [s.model for s in samples] == ["model-forecast:a", "model-forecast:b"]
+        assert "forecast:slow" in caplog.text and "TimeoutError" in caplog.text
 
     async def test_warns_when_degraded(self, caplog):
         """Degraded ensemble → WARNING with correct breakdown."""
