@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -647,41 +648,77 @@ class GeminiProvider:
 
 
 class FreeGeminiProvider(GeminiProvider):
-    """Gemini on a free key: every model waits for its turn, and *spare* answers for a model that can't."""
+    """Gemini on a free key: every model waits for its turn, and *spare* answers for a model that can't.
+
+    A good model has 20 calls a day, and Google counts those it refuses because it is busy. So its forecasters
+    wait in one line, whatever the question, and after a refusal the whole line rests.
+    """
+
+    FORECASTER_SECONDS = 1020  # of the 20 minutes in SAMPLE_TIMEOUT_SECONDS, the rest is for the spare
+    HELPER_SECONDS = 90  # a helper answers within 10 seconds, but some calls hung for 5 minutes and more
 
     def __init__(self, api_key: str, per_minute: dict[str, int], spare: str) -> None:
         super().__init__(api_key)
         # the limits are per minute; 65 seconds leave a margin, because a refused call costs a whole minute
         self._turns = {model: TokenBucket(rate=n / 65, burst=1) for model, n in per_minute.items()}
+        self._lines = {model: asyncio.Lock() for model in per_minute}
+        self._refusals = dict.fromkeys(per_minute, 0)
+        self._rests_until = dict.fromkeys(per_minute, 0.0)
         self._spare = spare
 
-    async def _in_turn(
-        self, model: str, call: Callable[[str], Awaitable[Any]], patience: float = 120
-    ) -> Any:
-        """Ask a busy model again after 1, 2, 4... minutes, for *patience* seconds at most, then the spare."""
-        started, pause = time.monotonic(), 60
+    async def _in_line(self, model: str, call: Callable[[str], Awaitable[str]]) -> str:
+        """Ask a good model; it rests 3 minutes after a refusal, 6 after the next. Nobody waits over 10 minutes."""
+        started = time.monotonic()
         while True:
-            await self._turns[model].acquire()
-            try:
-                return await call(model)
-            except TransientLLMError as e:
-                logger.warning("%s: %.300s", model, e)
-                used_up_today = re.search("per.?day", str(e), re.IGNORECASE)
-                if used_up_today or time.monotonic() - started + pause > patience:
-                    if model == self._spare:
-                        raise
-                    break
-            await asyncio.sleep(pause)
-            pause *= 2
-        return await self._in_turn(self._spare, call)
+            async with self._lines[model]:
+                rest = max(0.0, self._rests_until[model] - time.monotonic())
+                if time.monotonic() + rest - started > 600:
+                    raise TransientLLMError(f"{model} is too busy")
+                if rest:
+                    await asyncio.sleep(rest)
+                await self._turns[model].acquire()
+                try:
+                    answer = await call(model)
+                    self._refusals[model] = 0
+                    return answer
+                except TransientLLMError as e:
+                    logger.warning("%s: %.300s", model, e)
+                    self._refusals[model] += 1
+                    rest = math.inf if _used_up_today(e) else 180 * self._refusals[model]
+                    self._rests_until[model] = time.monotonic() + rest
+
+    async def _from_helper(self, model: str, call: Callable[[str], Awaitable[Any]]) -> Any:
+        """Ask a helper twice, then the spare twice."""
+        error: Exception | None = None
+        for helper in dict.fromkeys((model, self._spare)):
+            for pause in (60, 0):
+                await self._turns[helper].acquire()
+                try:
+                    async with asyncio.timeout(self.HELPER_SECONDS):
+                        return await call(helper)
+                except (TransientLLMError, TimeoutError) as e:
+                    logger.warning("%s: %.300s", helper, str(e) or "no answer")
+                    error = e
+                    if _used_up_today(e):
+                        break
+                if pause:
+                    await asyncio.sleep(pause)
+        raise TransientLLMError(str(error)) from error
 
     async def complete(self, model: str, request: LLMRequest) -> str:
         ask = super().complete
-        # A question stays open for hours, so its forecasters can wait. A model took up to 5 minutes just to say that
-        # it was busy: after a last try at 12 minutes the spare still answers within SAMPLE_TIMEOUT_SECONDS.
-        patience = 720 if request.purpose.startswith("forecast") else 120
-        return await self._in_turn(model, lambda m: ask(m, request), patience)
+        if request.purpose.startswith("forecast"):
+            with contextlib.suppress(TransientLLMError, TimeoutError):
+                async with asyncio.timeout(self.FORECASTER_SECONDS):
+                    return await self._in_line(model, lambda m: ask(m, request))
+            logger.info("%s answers in place of %s", self._spare, model)
+            model = self._spare
+        return await self._from_helper(model, lambda m: ask(m, request))
 
     async def extract(self, model: str, request: LLMRequest, output_type: Any) -> Any:
         ask = super().extract
-        return await self._in_turn(model, lambda m: ask(m, request, output_type))
+        return await self._from_helper(model, lambda m: ask(m, request, output_type))
+
+
+def _used_up_today(error: Exception) -> bool:
+    return bool(re.search("per.?day", str(error), re.IGNORECASE))

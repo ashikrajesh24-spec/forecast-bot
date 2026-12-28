@@ -29,7 +29,7 @@ from research.quant_assist import detect_series
 logger = logging.getLogger(__name__)
 
 _GAMMA_SEARCH_URL = "https://gamma-api.polymarket.com/public-search"
-_CLOB_HISTORY_URL = "https://clob.polymarket.com/prices-history"
+_HISTORY_URL = "https://data-api.polymarket.com/v2/prices-history"
 _MANIFOLD_SEARCH_URL = "https://api.manifold.markets/v0/search-markets"
 
 # Gate prompt size / block size limits.
@@ -178,16 +178,16 @@ class MarketAnchorClient:
         ``as_of`` it reconstructs the anchor a live run would have seen.
         """
         params: dict[str, Any] = (
-            {"market": yes_token, "interval": "1d", "fidelity": "60"}
+            {"token_id": yes_token, "interval": "1d", "bucket_seconds": "3600"}
             if as_of is None
-            else {"market": yes_token, "interval": "max", "fidelity": "720"}
+            else {"token_id": yes_token, "interval": "max", "bucket_seconds": "43200"}
         )
-        response = await self._client.get(_CLOB_HISTORY_URL, params=params)
+        response = await self._client.get(_HISTORY_URL, params=params)
         response.raise_for_status()
-        history = response.json().get("history") or []
+        history = response.json().get("data") or []
         end = (as_of or dt.datetime.now(dt.UTC)).timestamp()
         for window_h in (PRICE_WINDOW_HOURS, 72):
-            window = [p["p"] for p in history if end - window_h * 3600 <= p["t"] <= end]
+            window = [p["price"] for p in history if end - window_h * 3600 <= p["timestamp"] <= end]
             if window:
                 return float(statistics.median(window))
         return None
@@ -370,8 +370,11 @@ async def _anchor_report(
         for candidate, match in kept:
             price = candidate.yes_price
             if candidate.source == "polymarket" and candidate.yes_token:
-                fresh = await client.polymarket_price(candidate.yes_token)
-                price = fresh if fresh is not None else price
+                try:
+                    fresh = await client.polymarket_price(candidate.yes_token)
+                    price = fresh if fresh is not None else price
+                except Exception:
+                    logger.warning("no price history, the price from the search counts", exc_info=True)
             if price is None:
                 continue
             detail = f"volume ${candidate.volume:,.0f}" if candidate.volume else ""

@@ -145,12 +145,12 @@ async def test_an_answer_of_the_wrong_shape_is_an_error(server):
     ("answers", "asked", "pauses"),
     [
         ([says("7%")], ["strong"], []),
-        ([BUSY, says("7%")], ["strong", "strong"], [60]),
-        ([refuses("Minute"), says("7%")], ["strong", "strong"], [60]),
+        ([BUSY, says("7%")], ["strong", "strong"], [180]),
+        ([refuses("Minute"), says("7%")], ["strong", "strong"], [180]),
         ([refuses("Day"), says("7%")], ["strong", "spare"], []),
-        ([BUSY] * 3 + [says("7%")], ["strong"] * 4, [60, 120, 240]),
-        ([BUSY] * 4 + [says("7%")], ["strong"] * 4 + ["spare"], [60, 120, 240]),
-        ([BUSY] * 6, ["strong"] * 4 + ["spare"] * 2, [60, 120, 240, 60]),
+        ([BUSY] * 2 + [says("7%")], ["strong"] * 3, [180, 360]),
+        ([BUSY] * 3 + [says("7%")], ["strong"] * 3 + ["spare"], [180, 360]),
+        ([BUSY] * 5, ["strong"] * 3 + ["spare"] * 2, [180, 360, 60]),
     ],
 )
 async def test_who_answers_when_a_model_cannot(server, slept, answers, asked, pauses):
@@ -165,6 +165,41 @@ async def test_who_answers_when_a_model_cannot(server, slept, answers, asked, pa
         assert await ask == "7%"
     assert [model_in(path) for path, _ in server.sent] == asked
     assert [pause for pause in slept if pause >= 60] == pauses
+
+
+@pytest.mark.parametrize(
+    ("answers", "asked"),
+    [
+        ([BUSY] + [says("7%")] * 3, ["strong"] * 4),
+        ([BUSY] * 3 + [says("7%")] * 3, ["strong"] * 3 + ["spare"] * 3),
+        ([refuses("Day")] + [says("7%")] * 3, ["strong"] + ["spare"] * 3),
+    ],
+)
+async def test_three_questions_at_once_share_the_refusals(server, slept, answers, asked):
+    queue = list(answers)
+    server.reply = lambda path, body: queue.pop(0)
+    provider = FreeGeminiProvider("k", {"strong": 5, "spare": 15}, spare="spare")
+    request = LLMRequest(prompt="p", purpose="forecast")
+    assert await asyncio.gather(*[provider.complete("strong", request) for _ in range(3)]) == ["7%"] * 3
+    assert [model_in(path) for path, _ in server.sent] == asked
+
+
+async def test_a_call_that_hangs_leaves_time_for_the_next_one(server, slept, caplog):
+    done = threading.Event()
+
+    def reply(path, body):
+        if len(server.sent) < 3:  # the strong model, then the first call to the spare
+            done.wait(20)
+        return says("7%")
+
+    server.reply = reply
+    provider = FreeGeminiProvider("k", {"strong": 5, "spare": 15}, spare="spare")
+    provider.FORECASTER_SECONDS = provider.HELPER_SECONDS = 1
+    with caplog.at_level("INFO"):
+        assert await provider.complete("strong", LLMRequest(prompt="p", purpose="forecast")) == "7%"
+    done.set()
+    assert [model_in(path) for path, _ in server.sent] == ["strong", "spare", "spare"]
+    assert "spare answers in place of strong" in caplog.text
 
 
 async def test_a_model_slow_to_say_busy_leaves_time_for_the_spare(server, slept):
@@ -192,7 +227,7 @@ async def test_each_model_waits_for_its_own_turn(server, slept):
     server.reply = lambda path, body: says("7%")
     provider = FreeGeminiProvider("k", {"a": 5, "b": 5}, spare="b")
     await asyncio.gather(*[provider.complete(m, LLMRequest(prompt="p", purpose="forecast")) for m in "aaab"])
-    assert slept == [13, 26]  # the second and third call to a; b does not wait for a
+    assert slept == [pytest.approx(13, abs=2), pytest.approx(26, abs=4)]  # only the second and third call to a
 
 
 async def test_what_exa_is_sent(server):

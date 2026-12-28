@@ -140,14 +140,15 @@ class TestPolymarketPrice:
         import datetime as dt
 
         now = dt.datetime.now(dt.UTC).timestamp()
-        history = {"history": [
-            {"t": now - 3600 * 30, "p": 0.9},   # outside 24h
-            {"t": now - 3600 * 20, "p": 0.30},
-            {"t": now - 3600 * 10, "p": 0.40},
-            {"t": now - 3600 * 1, "p": 0.35},
+        history = {"data": [
+            {"timestamp": now - 3600 * 30, "price": 0.9},   # outside 24h
+            {"timestamp": now - 3600 * 20, "price": 0.30},
+            {"timestamp": now - 3600 * 10, "price": 0.40},
+            {"timestamp": now - 3600 * 1, "price": 0.35},
         ]}
 
         def handler(request):
+            assert dict(request.url.params) == {"token_id": "tok", "interval": "1d", "bucket_seconds": "3600"}
             return httpx.Response(200, json=history)
 
         client = MarketAnchorClient()
@@ -164,7 +165,7 @@ class TestPolymarketPrice:
         now = dt.datetime.now(dt.UTC).timestamp()
 
         def handler_72h(request):
-            return httpx.Response(200, json={"history": [{"t": now - 3600 * 48, "p": 0.6}]})
+            return httpx.Response(200, json={"data": [{"timestamp": now - 3600 * 48, "price": 0.6}]})
 
         client = MarketAnchorClient()
         client._client = httpx.AsyncClient(transport=_transport(handler_72h))
@@ -174,7 +175,7 @@ class TestPolymarketPrice:
             await client.close()
 
         def handler_empty(request):
-            return httpx.Response(200, json={"history": []})
+            return httpx.Response(200, json={"data": []})
 
         client = MarketAnchorClient()
         client._client = httpx.AsyncClient(transport=_transport(handler_empty))
@@ -230,6 +231,16 @@ class TestAnchorReport:
         assert "YES 0.23" in block
         assert meta[0]["market_id"] == "pm:1"
         assert meta[0]["congruence"] == "exact"
+
+    async def test_without_a_price_history_the_price_from_the_search_counts(self, monkeypatch):
+        async def retired(self, yes_token, *, as_of=None):
+            raise httpx.HTTPError("410 Gone")
+
+        _patch_searches(monkeypatch, [_candidate(token="tok")])
+        monkeypatch.setattr(MarketAnchorClient, "polymarket_price", retired)
+        gateway = _FakeGateway(AnchorVerdicts(matches=[AnchorMatch(market_id="pm:1", congruence="exact")]))
+        block, _ = await anchor_report(_question(), gateway)
+        assert "YES 0.23" in block
 
     async def test_unrelated_dropped(self, monkeypatch):
         _patch_searches(monkeypatch, [_candidate()])

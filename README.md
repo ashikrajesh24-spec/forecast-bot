@@ -15,7 +15,8 @@ comment under the forecast.
 The bot works like the original below, with four Gemini models as forecasters and a small one as helper. It reads
 the pages a question links to, uses at most 7 searches per question and keeps to Google's free limits: 20 calls a
 day for each forecaster. Google counts a refused call too, so 8 to 20 questions a day get all four forecasters, later
-ones the small model. A busy model is asked again for up to 12 minutes, then the small model answers for it.
+ones the small model. When a model is busy, all questions wait for it in one line, 3 minutes and then 6. If it has
+not answered after 17 minutes, the small model answers for it.
 
 **With credit:** the secret `OPENROUTER_API_KEY` takes over from the two free keys. One model researches each
 question itself (web search and page reading, 15 calls at most) and then forecasts; three models do so while the
