@@ -31,9 +31,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# One slow model must not cost the answers of the others: the whole question has 1200 seconds (main.py).
-# On its first day a Gemini model took 4 minutes just to say that it was busy.
-SAMPLE_TIMEOUT_SECONDS = 600
+# One slow model must not cost the answers of the others: the whole question has 1500 seconds (main.py).
+SAMPLE_TIMEOUT_SECONDS = 1200
 
 
 @dataclass(frozen=True)

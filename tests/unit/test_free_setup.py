@@ -28,7 +28,7 @@ from forecasting.extraction import (
 )
 from forecasting.primitives import PRIMITIVES
 from forecasting.quant import GateVerdict
-from forecasting.strategies import _parse_mix, strategy_for
+from forecasting.strategies import SAMPLE_TIMEOUT_SECONDS, _parse_mix, strategy_for
 from llm.gateway import LLMRequest, TransientLLMError
 from llm.presets import FREE_FORECASTERS, FREE_HELPERS, build_default_gateway, one_of_each
 from llm.providers import FreeGeminiProvider
@@ -72,13 +72,14 @@ def server():
 
 @pytest.fixture
 def slept():
-    """No real waiting; the list holds the pauses that were asked for."""
+    """No real waiting; the list holds the pauses that were asked for, and the provider's clock shows their sum."""
     pauses = []
 
     async def sleep(seconds):
         pauses.append(round(seconds))
 
-    with mock.patch("asyncio.sleep", sleep):
+    clock = SimpleNamespace(monotonic=lambda: sum(pauses))
+    with mock.patch("asyncio.sleep", sleep), mock.patch("llm.providers.time", clock):
         yield pauses
 
 
@@ -147,8 +148,9 @@ async def test_an_answer_of_the_wrong_shape_is_an_error(server):
         ([BUSY, says("7%")], ["strong", "strong"], [60]),
         ([refuses("Minute"), says("7%")], ["strong", "strong"], [60]),
         ([refuses("Day"), says("7%")], ["strong", "spare"], []),
-        ([BUSY, BUSY, says("7%")], ["strong", "strong", "spare"], [60]),
-        ([BUSY, BUSY, BUSY, BUSY], ["strong", "strong", "spare", "spare"], [60, 60]),
+        ([BUSY] * 3 + [says("7%")], ["strong"] * 4, [60, 120, 240]),
+        ([BUSY] * 4 + [says("7%")], ["strong"] * 4 + ["spare"], [60, 120, 240]),
+        ([BUSY] * 6, ["strong"] * 4 + ["spare"] * 2, [60, 120, 240, 60]),
     ],
 )
 async def test_who_answers_when_a_model_cannot(server, slept, answers, asked, pauses):
@@ -162,7 +164,28 @@ async def test_who_answers_when_a_model_cannot(server, slept, answers, asked, pa
     else:
         assert await ask == "7%"
     assert [model_in(path) for path, _ in server.sent] == asked
-    assert [pause for pause in slept if pause == 60] == pauses
+    assert [pause for pause in slept if pause >= 60] == pauses
+
+
+async def test_a_model_slow_to_say_busy_leaves_time_for_the_spare(server, slept):
+    def reply(path, body):
+        if model_in(path) == "spare":
+            return says("7%")
+        slept.append(305)
+        return BUSY
+
+    server.reply = reply
+    provider = FreeGeminiProvider("k", {"strong": 5, "spare": 15}, spare="spare")
+    assert await provider.complete("strong", LLMRequest(prompt="p", purpose="forecast:strong")) == "7%"
+    assert [model_in(path) for path, _ in server.sent] == ["strong", "strong", "spare"]
+    assert sum(slept) < SAMPLE_TIMEOUT_SECONDS
+
+
+async def test_a_helper_does_not_wait_as_long(server, slept):
+    server.reply = lambda path, body: BUSY if model_in(path) == "helper" else says('{"probability_percent": 7}')
+    provider = FreeGeminiProvider("k", {"helper": 15, "spare": 15}, spare="spare")
+    await provider.extract("helper", LLMRequest(prompt="p", purpose="extract"), BinaryExtraction)
+    assert [model_in(path) for path, _ in server.sent] == ["helper", "helper", "spare"]
 
 
 async def test_each_model_waits_for_its_own_turn(server, slept):

@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, NoReturn, Protocol, runtime_checkable
 
@@ -655,24 +656,31 @@ class FreeGeminiProvider(GeminiProvider):
         self._spare = spare
 
     async def _in_turn(
-        self, model: str, call: Callable[[str], Awaitable[Any]], again: bool = True
+        self, model: str, call: Callable[[str], Awaitable[Any]], patience: float = 120
     ) -> Any:
-        await self._turns[model].acquire()
-        try:
-            return await call(model)
-        except TransientLLMError as e:
-            logger.warning("%s: %.300s", model, e)
-            used_up_today = re.search("per.?day", str(e), re.IGNORECASE)
-            if again and not used_up_today:
-                await asyncio.sleep(60)  # busy, or over a limit per minute
-                return await self._in_turn(model, call, again=False)
-            if model == self._spare:
-                raise
-            return await self._in_turn(self._spare, call)
+        """Ask a busy model again after 1, 2, 4... minutes, for *patience* seconds at most, then the spare."""
+        started, pause = time.monotonic(), 60
+        while True:
+            await self._turns[model].acquire()
+            try:
+                return await call(model)
+            except TransientLLMError as e:
+                logger.warning("%s: %.300s", model, e)
+                used_up_today = re.search("per.?day", str(e), re.IGNORECASE)
+                if used_up_today or time.monotonic() - started + pause > patience:
+                    if model == self._spare:
+                        raise
+                    break
+            await asyncio.sleep(pause)
+            pause *= 2
+        return await self._in_turn(self._spare, call)
 
     async def complete(self, model: str, request: LLMRequest) -> str:
         ask = super().complete
-        return await self._in_turn(model, lambda m: ask(m, request))
+        # A question stays open for hours, so its forecasters can wait. A model took up to 5 minutes just to say that
+        # it was busy: after a last try at 12 minutes the spare still answers within SAMPLE_TIMEOUT_SECONDS.
+        patience = 720 if request.purpose.startswith("forecast") else 120
+        return await self._in_turn(model, lambda m: ask(m, request), patience)
 
     async def extract(self, model: str, request: LLMRequest, output_type: Any) -> Any:
         ask = super().extract
