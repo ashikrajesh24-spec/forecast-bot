@@ -88,6 +88,20 @@ class TestForecastIndividualQuestion:
 
         assert "Skipped" not in result.summary
 
+    async def test_answers_once_more_before_the_scoring(
+        self, mock_client, api_post_details_binary, orchestrator_config, patch_forecast_deps
+    ):
+        from main import forecast_individual_question
+
+        mock_client.get_post_details.return_value = api_post_details_binary
+        mock_client.forecast_already_made.return_value = True
+        for due in (True, False):
+            mock_client.update_due.return_value = due
+            with patch_forecast_deps() as gateway:
+                config = replace(orchestrator_config, update_hours=4, gateway=gateway)
+                result = await forecast_individual_question(mock_client, 43332, 43327, config)
+            assert ("Skipped" not in result.summary) == due
+
     async def test_date_question(
         self, mock_client, api_post_details_date, orchestrator_config, patch_forecast_deps
     ):
@@ -355,6 +369,27 @@ class TestSubmissionFlow:
         assert payload["probability_yes_per_category"] is None
         assert isinstance(payload["continuous_cdf"], list)
         assert len(payload["continuous_cdf"]) == 201
+
+    async def test_submits_the_right_part_of_a_group(
+        self, mock_client, api_post_details_binary, orchestrator_config, patch_forecast_deps
+    ):
+        from main import forecast_individual_question
+
+        part = {**api_post_details_binary["question"], "id": 2, "title": "Part two"}
+        parts = [{**part, "id": 1, "title": "Part one"}, part]
+        mock_client.get_post_details.return_value = {
+            **api_post_details_binary,
+            "question": None,
+            "group_of_questions": {"questions": parts},
+        }
+        mock_client.forecast_already_made.return_value = False
+
+        with patch_forecast_deps() as gateway:
+            config = replace(orchestrator_config, submit=True, gateway=gateway)
+            result = await forecast_individual_question(mock_client, 2, 43327, config)
+
+        assert "Part two" in result.summary
+        assert mock_client.post_question_prediction.call_args.args[0] == 2
 
     async def test_submits_mc_forecast_with_correct_payload(
         self, mock_client, api_post_details_mc, orchestrator_config, patch_forecast_deps

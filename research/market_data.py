@@ -5,7 +5,7 @@ Yahoo Finance daily bars (futures/stocks/vol indices), FRED daily series,
 and the CBOE VIX history CSV. See docs/financial-series-plan.md §1.
 
 Design:
-- One fetch per (source, symbol) per day, cached as JSON under
+- One fetch per (source, symbol, years) per day, cached as JSON under
   ``runs/market_cache/`` — every question in a run reuses the same pull.
 - ``as_of`` truncation gives point-in-time views for backtests. These
   feeds are historical closes, so truncation reconstructs what was
@@ -14,11 +14,13 @@ Design:
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import datetime as dt
 import io
 import json
 import logging
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,6 +30,9 @@ import httpx
 logger = logging.getLogger(__name__)
 
 CACHE_DIR = Path("runs/market_cache")
+
+# Dozens of questions of one run ask for the same file at the same moment.
+_FILE_LOCKS: defaultdict[Path, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 # Yahoo's public chart API rejects default httpx UA.
 _YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
@@ -67,7 +72,7 @@ class MarketData:
         self, symbol: str, *, years: int = 15, as_of: dt.date | None = None
     ) -> list[Bar]:
         """Daily OHLC bars from Yahoo Finance (e.g. ``NQ=F``, ``NVDA``, ``^VXN``)."""
-        rows = await self._cached(f"yahoo_{symbol}", self._fetch_yahoo, symbol, years)
+        rows = await self._cached(f"yahoo_{symbol}_{years}y", self._fetch_yahoo, symbol, years)
         bars = [Bar(dt.date.fromisoformat(r[0]), r[1], r[2], r[3], r[4]) for r in rows]
         return _truncate(bars, as_of)
 
@@ -145,15 +150,16 @@ class MarketData:
     async def _cached(self, key: str, fetch, *args) -> list[list]:
         safe_key = key.replace("=", "_").replace("^", "idx_").replace("/", "_")
         path = self._cache_dir / f"{safe_key}_{dt.date.today().isoformat()}.json"
-        if path.exists():
-            return json.loads(path.read_text())
-        rows = await fetch(*args)
-        if not rows:
-            raise RuntimeError(f"market data fetch for {key!r} returned no rows")
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(rows))
-        logger.info("market_data: fetched %s (%d rows)", key, len(rows))
-        return rows
+        async with _FILE_LOCKS[path]:
+            if path.exists():
+                return json.loads(path.read_text())
+            rows = await fetch(*args)
+            if not rows:
+                raise RuntimeError(f"market data fetch for {key!r} returned no rows")
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(rows))
+            logger.info("market_data: fetched %s (%d rows)", key, len(rows))
+            return rows
 
 
 def _truncate(rows: list, as_of: dt.date | None) -> list:

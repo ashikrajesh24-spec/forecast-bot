@@ -42,6 +42,7 @@ class BotConfig:
     limit: int = 0
     tournament_id: str = ""
     reforecast: bool = False
+    update_hours: float = 0  # answer once more in the last hours before a question is scored
     disable_research: bool = False
     strategy: str = "ensemble"
     forecast_config: dict[str, Any] = field(default_factory=dict)

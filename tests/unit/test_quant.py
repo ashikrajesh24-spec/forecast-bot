@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import datetime as dt
+from unittest import mock
 
 import numpy as np
 import pytest
 
 from common.models import ForecastQuestion, NumericScaling, QuestionType
 from forecasting.quant import (
+    T_QUANTILES,
+    QuantSpec,
     _parse_period,
-    _standardized_spread_windows,
+    _results_factor,
     _to_cdf,
+    _width_now,
     match_quant_series,
-    mixture_percentiles,
+    quant_percentiles,
     quant_strategy_result,
 )
+from research.market_data import Bar, Point
 
 YAHOO_BODY = "resolves according to finance.yahoo.com data"
 FRED_BODY = "published on fred.stlouisfed.org"
@@ -73,37 +78,110 @@ class TestRouter:
         period = _parse_period("Something of Q4 2026? (Dec 28 - Jan 8)")
         assert period == (dt.date(2026, 12, 28), dt.date(2027, 1, 8))
 
+    def test_period_that_begins_in_the_old_year(self):
+        period = _parse_period("Something of Q1 2027? (Dec 28 - Jan 8)")
+        assert period == (dt.date(2026, 12, 28), dt.date(2027, 1, 8))
+
+    def test_period_of_a_replaced_question(self):
+        period = _parse_period("Something of Q4 2026? (Nov 9-20 (wider range))")
+        assert period == (dt.date(2026, 11, 9), dt.date(2026, 11, 20))
+
+
+def _daily_bars(rng, scale, level=100.0, n=2200, last=dt.date(2026, 7, 10)):
+    """Prices on business days up to *last*."""
+    closes = level * np.exp(np.cumsum(rng.normal(0, scale, n)))
+    days = [d.astype(object) for d in np.busday_offset(np.datetime64(last), np.arange(1 - n, 1), roll="backward")]
+    return [Bar(d, float(c), float(c * 1.02), float(c * 0.98), float(c)) for d, c in zip(days, closes, strict=True)]
+
+
+class FakeMarketData:
+    """Every series the models ask for, from a fixed seed."""
+
+    def __init__(self, *args, **kwargs):
+        rng = np.random.default_rng(5)
+        self.yahoo = {s: _daily_bars(rng, 0.012) for s in ("NQ=F", "ES=F", "NVDA", "MSFT")}
+        self.yahoo |= {s: _daily_bars(rng, 0.03, 20.0) for s in ("^VXN", "^MOVE", "^VIX", "^VIX3M")}
+        self.vix = _daily_bars(rng, 0.03, 18.0)
+        self.yahoo["^TNX"] = _daily_bars(rng, 0.01, 4.5)
+        self.yields = [Point(b.date, round(b.close, 2)) for b in self.yahoo["^TNX"][:-1]]  # one day behind
+
+    async def yahoo_daily(self, symbol, *, years=15, as_of=None):
+        return self.yahoo[symbol]
+
+    async def fred_series(self, series_id, *, as_of=None):
+        return self.yields
+
+    async def cboe_vix_history(self, *, as_of=None):
+        return self.vix
+
+    async def close(self):
+        pass
+
+
+def _spec(kind, symbols, fear_index, start=dt.date(2026, 7, 13), end=dt.date(2026, 7, 24)):
+    return QuantSpec(kind, "x", start, end, symbols, fear_index)
+
 
 class TestModelCore:
-    def test_mixture_percentiles_center_and_symmetry(self):
-        rng = np.random.default_rng(7)
-        z = rng.standard_normal(20_000)
-        pct = mixture_percentiles(z, scale=2.0, center=10.0)
-        assert pct[50.0] == pytest.approx(10.0, abs=0.1)
-        # 10–90 band ≈ 2 × 1.2816 × scale, slightly widened by the mixture
-        band = pct[90.0] - pct[10.0]
-        assert 4.9 < band < 6.5
-        values = [pct[p] for p in sorted(pct)]
-        assert values == sorted(values)
+    def test_quantiles_of_students_t(self):
+        # printed tables for 6 degrees of freedom
+        assert T_QUANTILES[90.0] == pytest.approx(1.440, abs=0.001)
+        assert T_QUANTILES[97.5] == pytest.approx(2.447, abs=0.001)
+        assert T_QUANTILES[0.1] == pytest.approx(-5.208, abs=0.001)
 
-    def test_mixture_fattens_tails_only(self):
-        rng = np.random.default_rng(7)
-        z = rng.standard_normal(20_000)
-        mixed = mixture_percentiles(z, 1.0, 0.0)
-        pure = mixture_percentiles(z, 1.0, 0.0, wide_weight=0.0)
-        # p99 pushed out by the wide component; median barely moves
-        assert mixed[99.0] > pure[99.0] * 1.2
-        assert abs(mixed[50.0] - pure[50.0]) < 0.05
-
-    def test_standardized_windows_unit_scale(self):
+    def test_width_follows_the_volatility(self):
         rng = np.random.default_rng(11)
-        n = 3000
-        a = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
-        b = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, n)))
-        z, scale = _standardized_spread_windows(a, b, horizon=10)
-        assert len(z) > 2500
-        assert 0.8 < np.std(z) < 1.25  # standardization ≈ unit variance
-        assert scale > 0
+        calm_and_wild = np.repeat(rng.choice([1.0, 3.0], 40), 100)  # regimes of 100 days
+        daily = calm_and_wild * rng.standard_normal(4000)
+        fear = 15 * np.r_[calm_and_wild[0], calm_and_wild]
+        level = np.r_[0.0, np.cumsum(daily)]
+
+        def width(days):
+            return _width_now(daily[:days], fear[: days + 1], level[10 : days + 1] - level[: days - 9])
+
+        calm = next(i for i in range(3990, 0, -1) if (calm_and_wild[i - 90 : i + 1] == 1).all())
+        wild = next(i for i in range(3990, 0, -1) if (calm_and_wild[i - 90 : i + 1] == 3).all())
+        # ten normal days: standard deviation 3.16 or 9.5; the fitted t is a little narrower with fatter tails
+        assert 2.0 < width(calm) < 4.0
+        assert 6.0 < width(wild) < 12.0
+
+    def test_company_results_widen_the_period(self):
+        def factor(start, end):
+            return _results_factor(dt.date(2027, *start), dt.date(2027, *end))
+
+        assert factor((1, 11), (1, 22)) == 0.86
+        assert factor((1, 25), (2, 5)) == 1.17  # Apple and Microsoft
+        assert factor((2, 22), (3, 5)) == 1.48  # Nvidia
+        assert factor((3, 8), (3, 19)) == 0.86
+
+    async def test_level_starts_from_the_live_value(self):
+        md = FakeMarketData()
+        percentiles, why = await quant_percentiles(_spec("level", ("DGS10", "^TNX"), "^MOVE"), md)
+        assert percentiles[50.0] == pytest.approx(md.yahoo["^TNX"][-1].close, abs=0.011)
+        assert "10 business days" in why
+        only_fred, why = await quant_percentiles(_spec("level", ("DGS10",), "^MOVE"), md)
+        assert only_fred[50.0] == md.yields[-1].value
+        assert "11 business days" in why
+
+    async def test_a_period_in_the_past_is_not_answered(self):
+        past = _spec("level", ("DGS10", "^TNX"), "^MOVE", dt.date(2025, 7, 14), dt.date(2025, 7, 25))
+        with pytest.raises(RuntimeError, match="the period ended"):
+            await quant_percentiles(past, FakeMarketData())
+
+    async def test_an_index_that_stopped_is_not_used(self):
+        md = FakeMarketData()
+        md.yahoo["^VXN"] = md.yahoo["^VXN"][:-15]
+        with pytest.raises(RuntimeError, match="stop on"):
+            await quant_percentiles(_spec("spread", ("NQ=F", "ES=F"), "^VXN"), md)
+
+    async def test_vix_maximum_is_skewed_and_grows_with_the_wait(self):
+        md = FakeMarketData()
+        now, _ = await quant_percentiles(_spec("vix_max", (), "^VIX3M"), md)
+        assert now[50.0] > md.vix[-1].close
+        assert now[99.0] - now[50.0] > now[50.0] - now[1.0]
+        later = _spec("vix_max", (), "^VIX3M", dt.date(2026, 8, 24), dt.date(2026, 9, 4))
+        waited, _ = await quant_percentiles(later, md)
+        assert waited[90.0] - waited[10.0] > now[90.0] - now[10.0]
 
 
 class TestPipelineGlue:
@@ -116,40 +194,16 @@ class TestPipelineGlue:
     )
 
     def test_to_cdf_valid(self):
-        rng = np.random.default_rng(3)
-        pct = mixture_percentiles(rng.standard_normal(5000), scale=1.0, center=0.0)
-        cdf = _to_cdf(pct, self.SCALING)
+        cdf = _to_cdf(T_QUANTILES, self.SCALING)
         assert len(cdf) == 201
+        assert cdf[100] == pytest.approx(0.5, abs=0.01)
         assert all(b - a >= 0 for a, b in zip(cdf, cdf[1:], strict=False))
         assert 0.0 <= cdf[0] < 0.3 and 0.7 < cdf[-1] <= 1.0
 
     async def test_quant_strategy_result(self, monkeypatch):
         import forecasting.quant as quant_mod
-        from research.market_data import Bar
-
-        rng = np.random.default_rng(5)
-        start = dt.date(2018, 1, 1)
-
-        def bars(seed_scale):
-            closes = 100 * np.exp(np.cumsum(rng.normal(0, seed_scale, 2200)))
-            out, d = [], start
-            for c in closes:
-                d = d + dt.timedelta(days=1)
-                out.append(Bar(d, c, c * 1.01, c * 0.99, c))
-            return out
-
-        class FakeMarketData:
-            def __init__(self, *a, **k):
-                self._bars = {"NQ=F": bars(0.012), "ES=F": bars(0.009), "^VXN": bars(0.02)}
-
-            async def yahoo_daily(self, symbol, *, years=15, as_of=None):
-                return self._bars[symbol]
-
-            async def close(self):
-                pass
 
         monkeypatch.setattr(quant_mod, "MarketData", FakeMarketData)
-
         question = ForecastQuestion(
             title=(
                 "How much will Nasdaq-100 Futures total price returns exceed "
@@ -167,99 +221,42 @@ class TestPipelineGlue:
         assert result.ctx["_quant"]["series"] == "nq_es"
         assert "Quant series nq_es" in result.comment
 
-
-class TestSanityGate:
-    """Widen-only gate on the Tier-1 quant path (plan §4)."""
-
-    def _question(self):
-        return ForecastQuestion(
-            title=(
-                "How much will Nasdaq-100 Futures total price returns exceed "
-                "S&P 500 Futures in these biweekly periods of Q3 2026? (Jul 13 - Jul 24)"
-            ),
-            body=YAHOO_BODY,
-            question_type=QuestionType.NUMERIC,
-            scaling=TestPipelineGlue.SCALING,
-        )
-
-    def _fake_md(self, monkeypatch):
+    async def test_from_the_part_of_a_group_to_the_sent_numbers(self, monkeypatch):
+        """The whole way of a Market Pulse question. There is no gateway, so any call of a model would fail."""
         import forecasting.quant as quant_mod
-        from research.market_data import Bar
-
-        rng = np.random.default_rng(5)
-        start = dt.date(2018, 1, 1)
-
-        def bars(scale):
-            closes = 100 * np.exp(np.cumsum(rng.normal(0, scale, 2200)))
-            return [
-                Bar(start + dt.timedelta(days=i), c, c * 1.01, c * 0.99, c)
-                for i, c in enumerate(closes)
-            ]
-
-        fixed_bars = {"NQ=F": bars(0.012), "ES=F": bars(0.009), "^VXN": bars(0.02)}
-
-        class FakeMarketData:
-            def __init__(self, *a, **k):
-                self._bars = fixed_bars
-
-            async def yahoo_daily(self, symbol, *, years=15, as_of=None):
-                return self._bars[symbol]
-
-            async def close(self):
-                pass
+        from common.config import BotConfig
+        from main import forecast_individual_question
+        from metaculus.client import MetaculusClient
 
         monkeypatch.setattr(quant_mod, "MarketData", FakeMarketData)
+        title = "What will be the maximum intraday value of the VIX over these biweekly periods of Q3 2026?"
+        part = {
+            "id": 2,
+            "title": f"{title} (Jul 13 - Jul 24)",
+            "type": "numeric",
+            "scaling": {"range_min": 10, "range_max": 60, "zero_point": None},
+            "open_lower_bound": False,
+            "open_upper_bound": True,
+        }
+        group = {
+            "description": "",
+            "resolution_criteria": "The highest HIGH in the CSV on cboe.com",
+            "fine_print": "",
+            "questions": [{**part, "id": 1, "title": f"{title} (Jun 29 - Jul 10)"}, part],
+        }
+        client = mock.MagicMock(spec=MetaculusClient)
+        client.get_post_details.return_value = {"id": 7, "question": None, "group_of_questions": group}
+        client.forecast_already_made.return_value = False
+        config = BotConfig(gateway=None, submit=True, forecast_config={"quant": "series,assist"})
 
-    def _gateway(self, action, factor=1.0):
-        from forecasting.quant import GateVerdict
+        await forecast_individual_question(client, 2, 7, config)
 
-        class FakeGateway:
-            async def extract_structured(self, request, output_type):
-                return GateVerdict(action=action, widen_factor=factor, reason="test")
-
-        return FakeGateway()
-
-    @staticmethod
-    def _band(result):
-        pct = {float(k): v for k, v in result.ctx["_quant"]["percentiles"].items()}
-        return pct[90.0] - pct[10.0]
-
-    async def test_none_matches_ungated(self, monkeypatch):
-        self._fake_md(monkeypatch)
-        q = self._question()
-        spec = match_quant_series(q.title, q.body)
-        ungated = await quant_strategy_result(q, spec)
-        gated = await quant_strategy_result(q, spec, gateway=self._gateway("none"))
-        assert self._band(gated) == pytest.approx(self._band(ungated))
-
-    async def test_widen_widens_and_clamps(self, monkeypatch):
-        self._fake_md(monkeypatch)
-        q = self._question()
-        spec = match_quant_series(q.title, q.body)
-        ungated = await quant_strategy_result(q, spec)
-        widened = await quant_strategy_result(q, spec, gateway=self._gateway("widen", 1.5))
-        clamped = await quant_strategy_result(q, spec, gateway=self._gateway("widen", 9.0))
-        assert self._band(widened) == pytest.approx(self._band(ungated) * 1.5, rel=0.05)
-        assert self._band(clamped) == pytest.approx(self._band(ungated) * 2.0, rel=0.05)
-        assert "gate widened" in widened.comment
-
-    async def test_flag_raises(self, monkeypatch):
-        from forecasting.quant import QuantGateFlagged
-
-        self._fake_md(monkeypatch)
-        q = self._question()
-        spec = match_quant_series(q.title, q.body)
-        with pytest.raises(QuantGateFlagged):
-            await quant_strategy_result(q, spec, gateway=self._gateway("flag"))
-
-    async def test_gate_error_proceeds_ungated(self, monkeypatch):
-        self._fake_md(monkeypatch)
-
-        class BrokenGateway:
-            async def extract_structured(self, request, output_type):
-                raise RuntimeError("llm down")
-
-        q = self._question()
-        spec = match_quant_series(q.title, q.body)
-        result = await quant_strategy_result(q, spec, gateway=BrokenGateway())
-        assert len(result.forecast) == 201
+        question_id, payload = client.post_question_prediction.call_args.args
+        assert question_id == 2
+        cdf = payload["continuous_cdf"]
+        assert len(cdf) == 201
+        assert cdf[0] == 0 and cdf[-1] < 1
+        assert cdf == sorted(cdf)
+        post_id, note = client.post_question_comment.call_args.args
+        assert post_id == 7
+        assert note.startswith(f"{title} (Jul 13 - Jul 24)")

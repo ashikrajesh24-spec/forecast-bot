@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import logging
 import os
+from collections import defaultdict
 
 import httpx
 
@@ -25,6 +27,8 @@ class MetaculusClient:
         self._client = httpx.AsyncClient(timeout=timeout)
         self._detail_gate = asyncio.Lock()
         self._next_detail_at = 0.0
+        self._details: dict[tuple[int, bool], dict] = {}
+        self._detail_locks: defaultdict[tuple[int, bool], asyncio.Lock] = defaultdict(asyncio.Lock)
 
     async def close(self) -> None:
         """Close the underlying httpx client."""
@@ -146,31 +150,32 @@ class MetaculusClient:
 
         open_questions: list[tuple[str, int, int]] = []
         for post in all_results:
-            question = post.get("question")
-            if question is None:
+            group = post.get("group_of_questions") or {}
+            questions = [post["question"]] if post.get("question") else group.get("questions") or []
+            if not questions:
                 logger.debug(
                     "Skipping post %s (no question): %s",
                     post["id"],
                     post.get("title", "")[:80],
                 )
-                continue
-            if question.get("status") != "open":
+            for question in questions:
+                if question.get("status") != "open":
+                    logger.debug(
+                        "Skipping post %s (status=%s): %s",
+                        post["id"],
+                        question.get("status"),
+                        question.get("title", "")[:80],
+                    )
+                    continue
                 logger.debug(
-                    "Skipping post %s (status=%s): %s",
-                    post["id"],
-                    question.get("status"),
-                    question.get("title", "")[:80],
+                    "ID: %s  Q: %s  Closes: %s",
+                    question["id"],
+                    question["title"],
+                    question["scheduled_close_time"],
                 )
-                continue
-            logger.debug(
-                "ID: %s  Q: %s  Closes: %s",
-                question["id"],
-                question["title"],
-                question["scheduled_close_time"],
-            )
-            open_questions.append(
-                (question.get("scheduled_close_time") or "", question["id"], post["id"])
-            )
+                open_questions.append(
+                    (question.get("scheduled_close_time") or "", question["id"], post["id"])
+                )
         open_questions.sort(key=lambda t: (t[0] == "", t))  # unknown close time last
         return [(qid, pid) for _, qid, pid in open_questions]
 
@@ -179,7 +184,15 @@ class MetaculusClient:
 
         ``with_cp=True`` includes aggregations and, when authenticated, the
         bot's own ``my_forecasts`` with per-question ``score_data``.
+        The parts of a group share one post, so each client asks for a post once.
         """
+        key = (post_id, with_cp)
+        async with self._detail_locks[key]:
+            if key not in self._details:
+                self._details[key] = await self._fetch_post_details(post_id, with_cp)
+            return self._details[key]
+
+    async def _fetch_post_details(self, post_id: int, with_cp: bool) -> dict:
         # The per-post endpoint is rate-limited far harder than list
         # endpoints: at 0.6s pacing every request in a run 429'd through
         # all retries (2026-07-07); 2s has been reliable. Enforced here,
@@ -254,3 +267,16 @@ class MetaculusClient:
             return fv is not None
         except (KeyError, TypeError):
             return False
+
+    @staticmethod
+    def update_due(post_details: dict, hours: float) -> bool:
+        """Are the last *hours* before the scoring here, with an answer from before them?
+
+        Some questions are scored days before they close (seen in Market Pulse 26Q4).
+        """
+        question = post_details["question"]
+        ends = [question.get("spot_scoring_time"), question.get("scheduled_close_time")]
+        scored = min(dt.datetime.fromisoformat(end) for end in ends if end)
+        window = scored - dt.timedelta(hours=hours)
+        last_answer = question["my_forecasts"]["latest"]["start_time"]
+        return last_answer < window.timestamp() and window <= dt.datetime.now(dt.UTC) < scored

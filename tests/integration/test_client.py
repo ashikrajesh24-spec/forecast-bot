@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import datetime as dt
 import os
 from unittest import mock
 
@@ -161,6 +163,25 @@ class TestGetOpenQuestionIdsFromTournament:
         ids = await metaculus_client.get_open_question_ids_from_tournament("test")
         assert ids == []
 
+    async def test_every_open_part_of_a_group(
+        self, httpx_mock: HTTPXMock, base_url, metaculus_client
+    ):
+        def part(qid, status, close):
+            return {"id": qid, "title": f"part {qid}", "status": status, "scheduled_close_time": close}
+
+        parts = [
+            part(11, "open", "2027-01-25T12:00:00Z"),
+            part(12, "upcoming", "2027-02-08T12:00:00Z"),
+            part(13, "open", "2027-01-11T12:00:00Z"),
+        ]
+        group = {"id": 7, "question": None, "group_of_questions": {"id": 5, "questions": parts}}
+        httpx_mock.add_response(
+            url=f"{base_url}/posts/?limit=50&offset=0&tournaments=test",
+            json={"results": [group], "next": None, "previous": None},
+        )
+        ids = await metaculus_client.get_open_question_ids_from_tournament("test")
+        assert ids == [(13, 7), (11, 7)]
+
     async def test_pagination_multi_page(
         self, httpx_mock: HTTPXMock, base_url, metaculus_client, api_paginated_result_item
     ):
@@ -236,6 +257,14 @@ class TestGetPostDetails:
         result = await metaculus_client.get_post_details(578)
         assert result["id"] == api_post_details_binary["id"]
         assert result["question"]["type"] == "binary"
+
+    async def test_the_parts_of_a_group_share_one_request(
+        self, httpx_mock: HTTPXMock, base_url, metaculus_client
+    ):
+        httpx_mock.add_response(url=f"{base_url}/posts/7/", json={"id": 7})
+        details = await asyncio.gather(*[metaculus_client.get_post_details(7) for _ in range(6)])
+        assert details == [{"id": 7}] * 6
+        assert len(httpx_mock.get_requests()) == 1
 
     async def test_404_raises(self, httpx_mock: HTTPXMock, base_url, metaculus_client):
         httpx_mock.add_response(url=f"{base_url}/posts/99999/", status_code=404)
@@ -346,6 +375,41 @@ class TestForecastAlreadyMade:
 
     def test_from_api_shape_with_forecast(self, api_post_details_date):
         assert MetaculusClient.forecast_already_made(api_post_details_date) is True
+
+
+class TestUpdateDue:
+    @staticmethod
+    def _due(answered, scored, closes):
+        """All times in hours from now."""
+        now = dt.datetime.now(dt.UTC)
+
+        def at(hours):
+            return (now + dt.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+
+        latest = {"start_time": (now + dt.timedelta(hours=answered)).timestamp()}
+        question = {
+            "spot_scoring_time": at(scored) if scored is not None else None,
+            "scheduled_close_time": at(closes),
+            "my_forecasts": {"latest": latest},
+        }
+        return MetaculusClient.update_due({"question": question}, 4)
+
+    def test_shortly_before_the_scoring(self):
+        assert self._due(answered=-48, scored=3, closes=3)
+
+    def test_the_scoring_can_come_days_before_the_close(self):
+        assert self._due(answered=-48, scored=3, closes=75)
+        assert not self._due(answered=-48, scored=72, closes=75)
+
+    def test_only_once(self):
+        assert not self._due(answered=-0.5, scored=3, closes=3)
+
+    def test_not_after_the_scoring(self):
+        assert not self._due(answered=-48, scored=-1, closes=71)
+
+    def test_without_a_scoring_time_the_close_counts(self):
+        assert self._due(answered=-48, scored=None, closes=3)
+        assert not self._due(answered=-48, scored=None, closes=5)
 
 
 class TestGetResolvedQuestionDetails:

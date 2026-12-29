@@ -68,9 +68,11 @@ decision changes.
 ## Specialized paths
 
 - Quant: LLM-elicited CDFs on recurring financial series are
-  near-uniform slabs; empirical-volatility distributions beat them. An
-  allowlist routes matched series; the sanity gate may only widen quant
-  output, never sharpen it.
+  near-uniform slabs; distributions fitted on past prices beat them. An
+  allowlist routes matched series, without any LLM call.
+- Contests scored on the last answer (Market Pulse): `--update-hours`
+  answers once more shortly before the scoring time, which can be days
+  before the closing time.
 - Tail humility: one overconfident CDF loses more than many good
   forecasts win; non-quant continuous forecasts get a wide mixture
   component. The quant path carries its own.

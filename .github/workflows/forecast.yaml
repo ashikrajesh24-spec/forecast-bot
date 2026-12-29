@@ -13,7 +13,7 @@ permissions:
 jobs:
   forecast:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 80
     concurrency: forecast
     env:
       METACULUS_TOKEN: ${{ secrets.METACULUS_TOKEN }}
@@ -40,8 +40,9 @@ jobs:
         run: |
           uv sync --locked --no-dev
           failed=0
-          for contest in spring-futureeval-2027 minibench; do
-            uv run --no-sync python main.py --submit --tournament-id "$contest" || failed=1
+          # In Market Pulse only the last answer before the scoring counts, so it answers once more shortly before.
+          for contest in spring-futureeval-2027 "market-pulse-27q1 --update-hours 4" minibench; do
+            uv run --no-sync python main.py --submit --tournament-id $contest || failed=1
           done
           exit $failed # a failed run turns red
 

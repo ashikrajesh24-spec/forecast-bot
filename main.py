@@ -25,7 +25,6 @@ from common.config import DEFAULT_FORECAST_CONFIG, DEFAULT_RESEARCH_CONFIG, BotC
 from common.models import CURRENT_RUN_CONFIG_VERSION, CaptureRecord, RunConfig
 from forecasting import PRIMITIVES, EnsembleHealth, StrategyResult, format_forecast, strategy_for
 from forecasting.quant import (
-    QuantGateFlagged,
     match_quant_series,
     quant_shadow_info,
     quant_strategy_result,
@@ -98,7 +97,7 @@ async def forecast_individual_question(
 ) -> ForecastResult:
     """Forecast a single question, post results if configured."""
     current_question.set(question_id)  # attribute LLM spend to this question
-    post_details = await client.get_post_details(post_id)
+    post_details = MetaculusAdapter.pick_question(await client.get_post_details(post_id), question_id)
     question = MetaculusAdapter.question_from_api(post_details)
     title = question.title
     question_type = question.question_type.value
@@ -109,7 +108,9 @@ async def forecast_individual_question(
     if question.options:
         summary += f"options: {question.options}\n"
 
-    if client.forecast_already_made(post_details) and not config.reforecast:
+    if client.forecast_already_made(post_details) and not (
+        config.reforecast or (config.update_hours and client.update_due(post_details, config.update_hours))
+    ):
         summary += "Skipped: Forecast already made\n"
         return ForecastResult(summary=summary, health=None)
 
@@ -121,10 +122,10 @@ async def forecast_individual_question(
 
     # Quant path for recurring financial series. --fc quant= takes
     # comma-separated flags: "series" (deterministic forecast replaces the
-    # ensemble on matched questions, behind a widen-only LLM sanity gate),
-    # "shadow" (ensemble submits; quant percentiles ride along in the
-    # capture ctx), "assist" (resolution-source stats injected into every
-    # detected question's research context — applied inside Strategy.run).
+    # ensemble on matched questions), "shadow" (ensemble submits; quant
+    # percentiles ride along in the capture ctx), "assist" (resolution-source
+    # stats injected into every detected question's research context —
+    # applied inside Strategy.run).
     modes = quant_modes(config.forecast_config.get("quant"))
     quant_spec = None
     if modes & {"series", "shadow"} and question_type == "numeric":
@@ -132,13 +133,8 @@ async def forecast_individual_question(
 
     if quant_spec is not None and "series" in modes:
         try:
-            result: StrategyResult = await quant_strategy_result(
-                question, quant_spec, gateway=config.gateway
-            )
+            result: StrategyResult = await quant_strategy_result(question, quant_spec)
             summary += f"Quant series: {quant_spec.name}\n"
-        except QuantGateFlagged as flagged:
-            logger.info("quant gate flagged (%s); using LLM strategy", flagged)
-            result = await strategy.run(question, config, prim)
         except Exception:
             logger.warning(
                 "quant path failed for %s; falling back to LLM strategy",
@@ -164,6 +160,8 @@ async def forecast_individual_question(
         forecast_payload = MetaculusAdapter.forecast_to_payload(forecast, question_type)
         await client.post_question_prediction(question_id, forecast_payload)
         summary += "Posted: Forecast was posted to Metaculus.\n"
+        if post_details.get("group_of_questions"):  # all parts share one place for comments
+            comment = f"{title}\n\n{comment}"
         # Prizes require a comment with the reasoning under every forecast.
         for wait in (3, 10, None):
             try:
@@ -210,7 +208,7 @@ def _write_capture(
 
 
 # One hung search or LLM call must not eat the 1.5–3h tournament window.
-# Two contests with 25 minutes each stay below the 55 minutes of the GitHub job.
+# Three contests with 25 minutes each stay below the 80 minutes of the GitHub job.
 QUESTION_TIMEOUT_SECONDS = 1500
 
 
@@ -348,6 +346,12 @@ def parse_args() -> SimpleNamespace:
     parser.add_argument("-s", "--submit", action="store_true", default=False)
     parser.add_argument("-t", "--tournament-id", type=str, required=True)
     parser.add_argument("--reforecast", action="store_true", default=False)
+    parser.add_argument(
+        "--update-hours",
+        type=float,
+        default=0,
+        help="Answer once more in the last hours before a question is scored (only the last answer counts there)",
+    )
     parser.add_argument("--disable-research", action="store_true", default=False)
     parser.add_argument(
         "--dry-run",
@@ -417,6 +421,7 @@ if __name__ == "__main__":
         limit=args.limit,
         tournament_id=args.tournament_id,
         reforecast=args.reforecast,
+        update_hours=args.update_hours,
         disable_research=disable_research,
         strategy=args.strategy,
         forecast_config=forecast_config,

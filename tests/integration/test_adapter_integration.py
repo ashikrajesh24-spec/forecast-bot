@@ -91,6 +91,27 @@ class TestQuestionFromApiAllTypes:
             assert q.url is not None
 
 
+class TestPickQuestion:
+    def test_a_part_of_a_group_gets_the_texts_of_the_group(self, api_post_details_numeric):
+        post = dict(api_post_details_numeric)
+        part = {**post["question"], "id": 2, "title": "Part two", "description": "", "fine_print": None}
+        post["question"] = None
+        post["group_of_questions"] = {
+            "description": "Text of the group",
+            "resolution_criteria": "Not used, the part has its own",
+            "fine_print": "Fine print of the group",
+            "questions": [{**part, "id": 1}, part],
+        }
+        question = MetaculusAdapter.question_from_api(MetaculusAdapter.pick_question(post, 2))
+        assert question.title == "Part two"
+        assert question.body.startswith("Text of the group")
+        assert part["resolution_criteria"] in question.body
+        assert question.body.endswith("Fine print of the group")
+
+    def test_a_single_question_stays_as_it_is(self, api_post_details_binary):
+        assert MetaculusAdapter.pick_question(api_post_details_binary, 1) is api_post_details_binary
+
+
 class TestRoundTripForecastToPayload:
     def test_binary_roundtrip(self, api_post_details_binary):
         question = MetaculusAdapter.question_from_api(api_post_details_binary)

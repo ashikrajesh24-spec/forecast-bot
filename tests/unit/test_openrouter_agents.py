@@ -86,7 +86,7 @@ def test_the_comment_follows_the_forecast_and_is_retried():
         client.post_question_comment.side_effect = comment
         question = mock.Mock(title="t", url="u", options=None, body="b", community_prediction_raw=None)
         question.question_type.value = "binary"
-        adapter = mock.Mock(question_from_api=lambda _, question=question: question)
+        adapter = mock.Mock(pick_question=lambda *_: {}, question_from_api=lambda _, question=question: question)
         result = mock.Mock(forecast=0.07, comment="my reasons", health=None, ctx={})
         strategy = mock.Mock(run=mock.AsyncMock(return_value=result))
         with (

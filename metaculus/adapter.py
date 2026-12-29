@@ -40,6 +40,16 @@ class MetaculusAdapter:
         return None
 
     @staticmethod
+    def pick_question(post_details: dict, question_id: int) -> dict:
+        """The post with one question. The parts of a group share the group's texts."""
+        group = post_details.get("group_of_questions")
+        if not group:
+            return post_details
+        part = next(q for q in group["questions"] if q["id"] == question_id)
+        texts = {k: part.get(k) or group.get(k) for k in ("description", "resolution_criteria", "fine_print")}
+        return {**post_details, "question": {**part, **texts}}
+
+    @staticmethod
     def question_from_api(post_details: dict) -> ForecastQuestion:
         """Build a canonical ForecastQuestion from a Metaculus post details dict."""
 

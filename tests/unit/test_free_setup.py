@@ -27,7 +27,6 @@ from forecasting.extraction import (
     OptionPrediction,
 )
 from forecasting.primitives import PRIMITIVES
-from forecasting.quant import GateVerdict
 from forecasting.strategies import SAMPLE_TIMEOUT_SECONDS, _parse_mix, strategy_for
 from llm.gateway import LLMRequest, TransientLLMError
 from llm.presets import FREE_FORECASTERS, FREE_HELPERS, build_default_gateway, one_of_each
@@ -117,7 +116,6 @@ ten_to_ninety = [f"percentile_{n}" for n in (10, 20, 40, 60, 80, 90)]
         (FollowupQueries, {"followup_queries": []}),
         (SearchTerms, {"queries": ["a b"]}),
         (AnchorVerdicts, {"matches": []}),
-        (GateVerdict, {"action": "none"}),
         (BinaryExtraction, {"probability_percent": 7}),
         (NumericExtraction, dict.fromkeys(ten_to_ninety, 1.5)),
         (DateExtraction, dict.fromkeys(ten_to_ninety, "2027-01-25")),
